@@ -1,6 +1,7 @@
 node_modules/
 dist/
 release/
+resources/bin/*.exe
 *.log
 .DS_Store
 Thumbs.db

@@ -49,7 +49,9 @@ export default function ResourcePanel({
   onTabChange,
   mediaBin,
   onImportMedia,
+  onPickDesktopMedia,
   onImportSlides,
+  onPickDesktopSlides,
   onRecordScreen,
   isRecordingScreen,
   onAddMediaToTrack,
@@ -65,6 +67,7 @@ export default function ResourcePanel({
   onApplyAllTransitions,
   captions,
   onCaptionsChange,
+  onDeleteCaptionAndCutVideo,
   captionStyle,
   onCaptionStyleChange,
   onAutoGenerateCaptions,
@@ -117,11 +120,22 @@ export default function ResourcePanel({
         {activeTab === "media" && (
           <>
             <div className="grid grid-cols-2 gap-2">
-              <label className="py-2.5 px-2 rounded-xl border border-dashed border-[#00CAE0]/50 bg-[#0B0F17] hover:border-[#00CAE0] flex flex-col items-center gap-1 cursor-pointer">
-                <Upload className="w-4 h-4 text-[#00CAE0]" />
-                <span className="font-bold text-[11px]">+ Import Media</span>
-                <input type="file" multiple accept="video/*,image/*,audio/*" onChange={onImportMedia} className="hidden" />
-              </label>
+              {window.ictcDesktop?.pickMediaFiles ? (
+                <button
+                  type="button"
+                  onClick={onPickDesktopMedia}
+                  className="py-2.5 px-2 rounded-xl border border-dashed border-[#00CAE0]/50 bg-[#0B0F17] hover:border-[#00CAE0] flex flex-col items-center gap-1 cursor-pointer"
+                >
+                  <Upload className="w-4 h-4 text-[#00CAE0]" />
+                  <span className="font-bold text-[11px]">+ Import Media</span>
+                </button>
+              ) : (
+                <label className="py-2.5 px-2 rounded-xl border border-dashed border-[#00CAE0]/50 bg-[#0B0F17] hover:border-[#00CAE0] flex flex-col items-center gap-1 cursor-pointer">
+                  <Upload className="w-4 h-4 text-[#00CAE0]" />
+                  <span className="font-bold text-[11px]">+ Import Media</span>
+                  <input type="file" multiple accept="video/*,image/*,audio/*" onChange={onImportMedia} className="hidden" />
+                </label>
+              )}
               <button
                 type="button"
                 onClick={onRecordScreen}
@@ -143,10 +157,20 @@ export default function ResourcePanel({
               </button>
             </div>
 
-            <label className="w-full py-2 px-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/35 hover:border-emerald-400 text-emerald-300 font-bold text-[10.5px] flex items-center justify-center gap-1.5 cursor-pointer">
-              🎞️ Slide-to-Video (Chọn nhiều ảnh Slide → Dàn cảnh)
-              <input type="file" multiple accept="image/*" onChange={onImportSlides} className="hidden" />
-            </label>
+            {window.ictcDesktop?.pickMediaFiles ? (
+              <button
+                type="button"
+                onClick={onPickDesktopSlides}
+                className="w-full py-2 px-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/35 hover:border-emerald-400 text-emerald-300 font-bold text-[10.5px] flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                🎞️ Slide-to-Video (Chọn nhiều ảnh Slide → Dàn cảnh)
+              </button>
+            ) : (
+              <label className="w-full py-2 px-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/35 hover:border-emerald-400 text-emerald-300 font-bold text-[10.5px] flex items-center justify-center gap-1.5 cursor-pointer">
+                🎞️ Slide-to-Video (Chọn nhiều ảnh Slide → Dàn cảnh)
+                <input type="file" multiple accept="image/*" onChange={onImportSlides} className="hidden" />
+              </label>
+            )}
 
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-2" />
@@ -397,9 +421,19 @@ export default function ResourcePanel({
             <div className="space-y-1 max-h-48 overflow-y-auto">
               {captions.map((c, idx) => (
                 <div key={c.id} className="p-1.5 rounded bg-[#161E2E] border border-[#2A3447] space-y-1">
-                  <div className="flex justify-between text-[9px] text-slate-400">
+                  <div className="flex justify-between items-center text-[9px] text-slate-400">
                     <span className="text-[#00CAE0] font-bold">#{idx + 1} ({(c.startMs / 1000).toFixed(1)}s → {(c.endMs / 1000).toFixed(1)}s)</span>
-                    <button type="button" onClick={() => onCaptionsChange(captions.filter((x) => x.id !== c.id))} className="text-rose-400">×</button>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => onDeleteCaptionAndCutVideo?.(c)}
+                        title="Text-Based Editing: Xóa câu này và cắt bỏ luôn đoạn video tương ứng trên Timeline"
+                        className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 hover:bg-amber-500/30 font-bold"
+                      >
+                        ✂️ Cắt video
+                      </button>
+                      <button type="button" onClick={() => onCaptionsChange(captions.filter((x) => x.id !== c.id))} className="text-rose-400 font-bold px-1">×</button>
+                    </div>
                   </div>
                   <input
                     value={c.text}

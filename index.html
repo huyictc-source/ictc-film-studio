@@ -3,8 +3,12 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self' ictc-media: blob: data:; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' ictc-media: blob: data:; media-src 'self' ictc-media: blob: data:; connect-src 'self' https://api.github.com https://github.com https://objects.githubusercontent.com;"
+    />
     <link rel="icon" type="image/png" href="./ictc-film-icon.png" />
-    <title>ICTC Film Studio — Phần mềm dựng phim chuyên nghiệp</title>
+    <title>ICTC Film Studio v2.5 — Phần mềm dựng phim chuyên nghiệp</title>
   </head>
   <body class="bg-[#0B0F17] text-slate-100 antialiased selection:bg-[#00CAE0]/30 selection:text-white">
     <div id="root"></div>

@@ -3,7 +3,7 @@
 export const ICTC_APP_META = {
   name: "ICTC Film Studio",
   ecosystem: "ICTC Film Ecosystem",
-  version: "2.0.0",
+  version: "2.5.0",
   defaultUpdateRepo: "huyictc-source/ictc-film-studio",
   projectExt: ".ictcfilm.json",
 };

@@ -19,7 +19,80 @@ function hexToRgb(hex = "#00ff00") {
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
 }
 
+let glChromaState = null;
+function initWebGLChroma() {
+  if (glChromaState !== null) return glChromaState;
+  try {
+    const c = document.createElement("canvas");
+    c.width = 640; c.height = 360;
+    const gl = c.getContext("webgl2", { premultipliedAlpha: false, alpha: true });
+    if (!gl) { glChromaState = false; return false; }
+    const vsSrc = `#version 300 es
+      in vec2 aPos; out vec2 vUv;
+      void main() { vUv = vec2(aPos.x * 0.5 + 0.5, 0.5 - aPos.y * 0.5); gl_Position = vec4(aPos, 0.0, 1.0); }`;
+    const fsSrc = `#version 300 es
+      precision mediump float;
+      uniform sampler2D uTex; uniform vec3 uKey; uniform float uTol;
+      in vec2 vUv; out vec4 outColor;
+      void main() {
+        vec4 col = texture(uTex, vUv);
+        float d = distance(col.rgb, uKey);
+        float soft = max(0.04, uTol * 0.25);
+        float a = smoothstep(uTol, uTol + soft, d);
+        outColor = vec4(col.rgb, col.a * a);
+      }`;
+    const compile = (type, src) => {
+      const sh = gl.createShader(type);
+      gl.shaderSource(sh, src);
+      gl.compileShader(sh);
+      return gl.getShaderParameter(sh, gl.COMPILE_STATUS) ? sh : null;
+    };
+    const vs = compile(gl.VERTEX_SHADER, vsSrc);
+    const fs = compile(gl.FRAGMENT_SHADER, fsSrc);
+    if (!vs || !fs) { glChromaState = false; return false; }
+    const prog = gl.createProgram();
+    gl.attachShader(prog, vs); gl.attachShader(prog, fs); gl.linkProgram(prog);
+    const buf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    glChromaState = { canvas: c, gl, prog, buf, tex };
+    return glChromaState;
+  } catch {
+    glChromaState = false;
+    return false;
+  }
+}
+
 function drawWithChromaKey(ctx, el, dx, dy, dw, dh, chroma) {
+  const [kr, kg, kb] = hexToRgb(chroma.color || "#00b140");
+  const gls = initWebGLChroma();
+  if (gls) {
+    const { canvas, gl, prog, buf, tex } = gls;
+    const kw = Math.min(960, Math.max(128, Math.round(dw)));
+    const kh = Math.min(540, Math.max(128, Math.round(dh)));
+    if (canvas.width !== kw || canvas.height !== kh) { canvas.width = kw; canvas.height = kh; }
+    gl.viewport(0, 0, kw, kh);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.useProgram(prog);
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    const loc = gl.getAttribLocation(prog, "aPos");
+    gl.enableVertexAttribArray(loc);
+    gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, el);
+    gl.uniform3f(gl.getUniformLocation(prog, "uKey"), kr / 255, kg / 255, kb / 255);
+    gl.uniform1f(gl.getUniformLocation(prog, "uTol"), ((chroma.tolerance ?? 75) * 1.4) / 255);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    ctx.drawImage(canvas, dx, dy, dw, dh);
+    return;
+  }
+  // Fallback CPU Canvas2D Chroma Key
   const kw = Math.min(480, Math.max(64, Math.round(dw)));
   const kh = Math.min(270, Math.max(64, Math.round(dh)));
   const off = getChromaCanvas(kw, kh);
@@ -28,16 +101,12 @@ function drawWithChromaKey(ctx, el, dx, dy, dw, dh, chroma) {
   octx.drawImage(el, 0, 0, kw, kh);
   const img = octx.getImageData(0, 0, kw, kh);
   const data = img.data;
-  const [kr, kg, kb] = hexToRgb(chroma.color || "#00b140");
   const tol = (chroma.tolerance ?? 75) * 1.4;
   const soft = Math.max(12, tol * 0.25);
   for (let i = 0; i < data.length; i += 4) {
     const dist = Math.hypot(data[i] - kr, data[i + 1] - kg, data[i + 2] - kb);
-    if (dist < tol) {
-      data[i + 3] = 0;
-    } else if (dist < tol + soft) {
-      data[i + 3] = Math.round(((dist - tol) / soft) * data[i + 3]);
-    }
+    if (dist < tol) data[i + 3] = 0;
+    else if (dist < tol + soft) data[i + 3] = Math.round(((dist - tol) / soft) * data[i + 3]);
   }
   octx.putImageData(img, 0, 0);
   ctx.drawImage(off, dx, dy, dw, dh);

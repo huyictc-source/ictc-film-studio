@@ -1,7 +1,7 @@
 {
   "name": "ictc-film-studio",
   "private": true,
-  "version": "2.0.0",
+  "version": "2.5.0",
   "description": "ICTC Film Studio - Phan mem dung phim chuyen nghiep thuoc he sinh thai ICTC Film (4K, Auto-Update, Khong Watermark)",
   "author": "ICTC Film",
   "type": "module",
@@ -10,13 +10,15 @@
     "dev": "vite --port 5175",
     "build": "vite build",
     "preview": "vite preview --port 4175",
+    "test": "vitest run",
     "electron:dev": "electron .",
     "pack:win": "vite build && electron-builder --win nsis --x64"
   },
   "dependencies": {
     "lucide-react": "^0.511.0",
     "react": "^19.1.0",
-    "react-dom": "^19.1.0"
+    "react-dom": "^19.1.0",
+    "zustand": "^5.1.1"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.7",
@@ -24,7 +26,8 @@
     "electron": "^45.8.3",
     "electron-builder": "^26.18.0",
     "tailwindcss": "^4.1.7",
-    "vite": "^6.4.1"
+    "vite": "^6.4.1",
+    "vitest": "^5.1.2"
   },
   "build": {
     "appId": "vn.ictc.film.studio",
@@ -38,6 +41,12 @@
       "dist/**/*",
       "electron/**/*",
       "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "resources/bin",
+        "to": "bin"
+      }
     ],
     "win": {
       "target": [

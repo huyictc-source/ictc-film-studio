@@ -24,9 +24,11 @@ import {
 } from "lucide-react";
 import { ASPECT_RATIOS, ICTC_APP_META, VIRAL_TEMPLATES } from "./data/catalogs";
 import { detectNonSilentSegments, extractWaveformPeaks } from "./engine/audioAnalyze";
+import { audioMixer } from "./engine/audioMixer";
 import { synthesizeAudioAsset } from "./engine/audioSynth";
 import { renderFrame } from "./engine/compositor";
 import { downloadTextFile } from "./engine/exporters";
+import { useStudioStore } from "./store/useStudioStore";
 import HomeLauncher from "./components/HomeLauncher";
 import ResourcePanel from "./components/ResourcePanel";
 import InspectorPanel from "./components/InspectorPanel";
@@ -58,8 +60,12 @@ function createBlankProject(name = "Dự án 1", ratio = "16:9", initialClips = 
 
 export default function App() {
   const [mode, setMode] = useState("home"); // "home" | "editor"
-  const [lang, setLang] = useState("vi");
-  const [dark, setDark] = useState(true);
+  const {
+    lang, dark, appVersion, updateRepo, updateInfo, checkingUpdate, downloadProgress, downloadedFilePath,
+    layout, overlays, brandBug, brandKit,
+    toggleLang, toggleDark, setAppVersion, setUpdateRepo, setUpdateInfo, setCheckingUpdate,
+    setDownloadProgress, setDownloadedRelease, setLayout, setOverlays, setBrandBug, setBrandKit,
+  } = useStudioStore();
 
   // Local Vault Projects & Trash (auto-migrates from legacy tdocut_projects_v1)
   const [projects, setProjects] = useState(() => {
@@ -93,7 +99,6 @@ export default function App() {
 
   // Workspace Layout & Modals
   const [leftTab, setLeftTab] = useState("media");
-  const [layout, setLayout] = useState({ leftPct: 26, rightPct: 24, timelineH: 235 });
   const [showMenu, setShowMenu] = useState(false);
   const [showExport, setShowExport] = useState(false);
   const [showMatrix, setShowMatrix] = useState(false);
@@ -103,41 +108,23 @@ export default function App() {
   const [showAi, setShowAi] = useState(false);
   const [toast, setToast] = useState("");
 
-  // Auto-Update State (ICTC Film Ecosystem)
-  const [appVersion, setAppVersion] = useState(ICTC_APP_META.version);
-  const [updateRepo, setUpdateRepo] = useState(() => {
-    try { return localStorage.getItem("ictc_update_repo") || ICTC_APP_META.defaultUpdateRepo; } catch { return ICTC_APP_META.defaultUpdateRepo; }
-  });
-  const [updateInfo, setUpdateInfo] = useState(null);
-  const [checkingUpdate, setCheckingUpdate] = useState(false);
-  const [downloadProgress, setDownloadProgress] = useState(null);
-  const [downloadedFilePath, setDownloadedFilePath] = useState("");
-
-  // New Pro Studio Features: Teleprompter & User Brand Bug (Channel Watermark)
+  // New Pro Studio Features: Teleprompter
   const [teleprompterOpen, setTeleprompterOpen] = useState(false);
-  const [teleprompterText, setTeleprompterText] = useState("Kính chào quý vị và các bạn đến với ICTC Film Studio!\nHãy bấm nút Thu âm Micro ở thanh Timeline bên dưới và đọc theo máy nhắc chữ này.");
+  const [teleprompterText, setTeleprompterText] = useState("Kính chào quý vị và các bạn đến với ICTC Film Studio v2.5!\nHãy bấm nút Thu âm Micro ở thanh Timeline bên dưới và đọc theo máy nhắc chữ này.");
   const [teleprompterRun, setTeleprompterRun] = useState(false);
   const [teleprompterSpeed, setTeleprompterSpeed] = useState(1.2);
   const teleprompterRef = useRef(null);
-
-  const [brandBug, setBrandBug] = useState({ enabled: false, text: "ICTC FILM • 4K", position: "top-right", opacity: 0.78 });
   const [showBrandPopover, setShowBrandPopover] = useState(false);
 
-  // v2.0 Pro Engine State: Waveforms, Silence Cut, Ducking, Brand Kit, AI Voice, Whisper, Direct Canvas Snap
+  // v2.5 Pro Engine State: Waveforms, Silence Cut, Ducking, AI Voice, Whisper, Direct Canvas Snap
   const [waveformMap, setWaveformMap] = useState({});
   const mediaBlobRef = useRef(new Map());
+  const scopeOffscreenRef = useRef(null);
   const [isCuttingSilence, setIsCuttingSilence] = useState(false);
   const [audioDucking, setAudioDucking] = useState(true);
   const [isGeneratingVoice, setIsGeneratingVoice] = useState(false);
   const [isRunningWhisper, setIsRunningWhisper] = useState(false);
   const [snapGuides, setSnapGuides] = useState({ x: false, y: false });
-  const [brandKit, setBrandKit] = useState(() => {
-    try { return JSON.parse(localStorage.getItem("ictc_brand_kit_v2") || "null") || { orgName: "ICTC FILM STUDIO", accentColor: "#00CAE0" }; }
-    catch { return { orgName: "ICTC FILM STUDIO", accentColor: "#00CAE0" }; }
-  });
-  useEffect(() => {
-    try { localStorage.setItem("ictc_brand_kit_v2", JSON.stringify(brandKit)); } catch {}
-  }, [brandKit]);
 
   // Player & Timeline Controls
   const [playheadSec, setPlayheadSec] = useState(0);
@@ -148,7 +135,6 @@ export default function App() {
   const [snapEnabled, setSnapEnabled] = useState(true);
   const [magnetEnabled, setMagnetEnabled] = useState(true);
   const [trackStates, setTrackStates] = useState({});
-  const [overlays, setOverlays] = useState({ grid3x3: false, safeZone: false, scopes: false });
   const [splitCompare, setSplitCompare] = useState(false);
   const [cropMode, setCropMode] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
@@ -181,16 +167,26 @@ export default function App() {
     setTimeout(() => setToast((cur) => (cur === msg ? "" : cur)), 2800);
   };
 
-  // Persist projects & trash
+  // Hydrate persistent Disk Vault on Electron startup + persist changes to disk & localStorage
+  const vaultLoadedRef = useRef(false);
+  useEffect(() => {
+    if (!window.ictcDesktop?.loadVaultProjects) { vaultLoadedRef.current = true; return; }
+    window.ictcDesktop.loadVaultProjects().then((data) => {
+      if (data?.projects?.length) setProjects(data.projects);
+      if (Array.isArray(data?.trashed)) setTrashed(data.trashed);
+      vaultLoadedRef.current = true;
+    }).catch(() => { vaultLoadedRef.current = true; });
+  }, []);
+
   useEffect(() => {
     try { localStorage.setItem("ictc_film_projects_v1", JSON.stringify(projects)); } catch {}
-  }, [projects]);
+    if (vaultLoadedRef.current && window.ictcDesktop?.saveVaultProjects) {
+      window.ictcDesktop.saveVaultProjects({ projects, trashed }).catch(() => {});
+    }
+  }, [projects, trashed]);
   useEffect(() => {
     try { localStorage.setItem("ictc_film_trash_v1", JSON.stringify(trashed)); } catch {}
   }, [trashed]);
-  useEffect(() => {
-    try { localStorage.setItem("ictc_update_repo", updateRepo); } catch {}
-  }, [updateRepo]);
 
   // Desktop Auto-Update IPC listeners & app version sync
   useEffect(() => {
@@ -228,7 +224,7 @@ export default function App() {
 
   const handleCheckUpdate = useCallback(async () => {
     setCheckingUpdate(true);
-    setDownloadedFilePath("");
+    setDownloadedRelease("", "");
     setDownloadProgress(null);
     try {
       if (window.ictcDesktop?.checkUpdate) {
@@ -267,11 +263,15 @@ export default function App() {
     if (!updateInfo?.downloadUrl) return;
     if (window.ictcDesktop?.downloadUpdate) {
       setDownloadProgress({ percent: 1, transferredMB: 0, totalMB: 0 });
-      const res = await window.ictcDesktop.downloadUpdate({ url: updateInfo.downloadUrl, fileName: updateInfo.assetName });
+      const res = await window.ictcDesktop.downloadUpdate({
+        url: updateInfo.downloadUrl,
+        fileName: updateInfo.assetName,
+        expectedSha256: updateInfo.expectedSha256 || "",
+      });
       setDownloadProgress(null);
       if (res?.ok && res.filePath) {
-        setDownloadedFilePath(res.filePath);
-        notify("✅ Đã tải xong bản cập nhật! Bấm 'Cài đặt & Khởi động lại'.");
+        setDownloadedRelease(res.filePath, res.sha256 || "");
+        notify(res.shaVerified ? "✅ Đã tải & xác minh SHA-256 thành công!" : "✅ Đã tải xong bản cập nhật! Bấm 'Cài đặt & Khởi động lại'.");
       } else {
         notify(`⚠️ ${res?.error || "Tải bản cập nhật thất bại"}`);
       }
@@ -286,6 +286,22 @@ export default function App() {
     if (!res?.ok) notify(`⚠️ ${res?.error || "Không thể mở bộ cài đặt"}`);
   }, [downloadedFilePath]);
 
+  const hydrateDiskMedia = useCallback(async (clipList) => {
+    for (const c of clipList || []) {
+      if (!c.mediaId || !c.diskPath || mediaMapRef.current.has(c.mediaId)) continue;
+      const mediaUrl = c.mediaUrl || `ictc-media://local?path=${encodeURIComponent(c.diskPath)}`;
+      if (c.kind === "video" || c.kind === "audio") {
+        const el = document.createElement(c.kind);
+        el.src = mediaUrl; el.preload = "auto"; el.crossOrigin = "anonymous";
+        if (c.kind === "video") el.playsInline = true;
+        mediaMapRef.current.set(c.mediaId, el);
+      } else if (c.kind === "image") {
+        const img = new Image(); img.src = mediaUrl;
+        mediaMapRef.current.set(c.mediaId, img);
+      }
+    }
+  }, []);
+
   const loadProjectIntoEditor = (proj) => {
     setActiveProjectId(proj.id);
     setProjectName(proj.name);
@@ -295,6 +311,7 @@ export default function App() {
     setCaptions(proj.captions || []);
     setMarkers(proj.markers || []);
     setCoverDataUrl(proj.coverDataUrl || "");
+    hydrateDiskMedia(proj.clips || []);
     setSelectedClipId(null);
     setPlayheadSec(0);
     playheadRef.current = 0;
@@ -371,6 +388,7 @@ export default function App() {
     let raf = 0;
     let last = performance.now();
     let uiAcc = 0;
+    let scopeAcc = 0;
     const loop = (now) => {
       raf = requestAnimationFrame(loop);
       const dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
@@ -407,15 +425,25 @@ export default function App() {
         snapGuides,
       });
 
-      // Live Lumetri Luma Histogram
-      if (overlays.scopes && scopesRef.current) {
+      // v2.5 Optimized Lumetri Luma Histogram (throttled 10FPS + downscaled 160x90 — zero GPU stall)
+      scopeAcc += dt;
+      if (overlays.scopes && scopesRef.current && scopeAcc >= 0.1) {
+        scopeAcc = 0;
+        if (!scopeOffscreenRef.current) {
+          scopeOffscreenRef.current = document.createElement("canvas");
+          scopeOffscreenRef.current.width = 160;
+          scopeOffscreenRef.current.height = 90;
+        }
+        const off = scopeOffscreenRef.current;
+        const octx = off.getContext("2d", { willReadFrequently: true });
+        octx.drawImage(canvas, 0, 0, 160, 90);
+        const small = octx.getImageData(0, 0, 160, 90).data;
         const sctx = scopesRef.current.getContext("2d");
         const sw = scopesRef.current.width, sh = scopesRef.current.height;
         sctx.fillStyle = "#060911";
         sctx.fillRect(0, 0, sw, sh);
-        const small = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data;
         const bins = new Uint32Array(32);
-        for (let i = 0; i < small.length; i += 64) {
+        for (let i = 0; i < small.length; i += 16) {
           const luma = (0.299 * small[i] + 0.587 * small[i + 1] + 0.114 * small[i + 2]) | 0;
           bins[luma >> 3]++;
         }
@@ -670,11 +698,97 @@ export default function App() {
     setClips((p) => p.map((c) => (c.id === selectedClipId ? { ...c, scale: Number(Math.max(0.25, Math.min(2.5, (c.scale ?? 1) + delta)).toFixed(2)) } : c)));
   };
 
+  // v2.5: Persistent Desktop Media Picker (survives app restart via ictc-media://)
+  const handlePickDesktopMedia = async () => {
+    if (!window.ictcDesktop?.pickMediaFiles) return;
+    const picked = await window.ictcDesktop.pickMediaFiles({ imagesOnly: false });
+    for (const f of picked || []) {
+      const id = `m-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+      let dur = 5;
+      if (f.kind === "video" || f.kind === "audio") {
+        const el = document.createElement(f.kind);
+        el.src = f.mediaUrl; el.preload = "auto"; el.crossOrigin = "anonymous";
+        if (f.kind === "video") el.playsInline = true;
+        await new Promise((r) => { el.onloadedmetadata = () => { dur = Number((el.duration || 6).toFixed(2)); r(); }; el.onerror = r; });
+        mediaMapRef.current.set(id, el);
+        fetch(f.mediaUrl).then((r) => r.blob()).then((b) => {
+          mediaBlobRef.current.set(id, b);
+          return extractWaveformPeaks(b, 64);
+        }).then((pk) => pk?.length && setWaveformMap((prev) => ({ ...prev, [id]: pk }))).catch(() => {});
+      } else {
+        const img = new Image(); img.src = f.mediaUrl;
+        await new Promise((r) => { img.onload = r; img.onerror = r; });
+        mediaMapRef.current.set(id, img);
+      }
+      const item = { id, name: f.name, kind: f.kind, duration: dur, url: f.mediaUrl, diskPath: f.diskPath, mediaUrl: f.mediaUrl };
+      setMediaBin((p) => [item, ...p]);
+      addMediaToTrack(item, f.kind === "audio" ? "A1" : "V1");
+    }
+  };
+
+  const handlePickDesktopSlides = async () => {
+    if (!window.ictcDesktop?.pickMediaFiles) return;
+    const picked = (await window.ictcDesktop.pickMediaFiles({ imagesOnly: true })) || [];
+    if (!picked.length) return;
+    const sorted = [...picked].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+    let cur = clipsRef.current.filter((c) => c.track === "V1").reduce((a, c) => Math.max(a, c.start + c.duration), 0);
+    const newClips = [];
+    const newMarkers = [];
+    for (let i = 0; i < sorted.length; i++) {
+      const f = sorted[i];
+      const id = `sl-${Date.now()}-${i}`;
+      const img = new Image(); img.src = f.mediaUrl;
+      await new Promise((r) => { img.onload = r; img.onerror = r; });
+      mediaMapRef.current.set(id, img);
+      setMediaBin((p) => [{ id, name: f.name, kind: "image", duration: 5, url: f.mediaUrl, diskPath: f.diskPath }, ...p]);
+      newClips.push({ id: `c-sl-${Date.now()}-${i}`, track: "V1", kind: "image", mediaId: id, diskPath: f.diskPath, mediaUrl: f.mediaUrl, name: `Slide ${i + 1}: ${f.name}`, start: Number(cur.toFixed(2)), duration: 5, scale: 1, opacity: 1, transition: "fade" });
+      newMarkers.push({ time: Number(cur.toFixed(2)), label: `Slide ${i + 1}` });
+      cur += 5;
+    }
+    commitClips((p) => [...p, ...newClips]);
+    setMarkers((p) => [...p, ...newMarkers]);
+    notify(`🎞️ Slide-to-Video: Đã dàn ${sorted.length} slide bền vững lên V1!`);
+  };
+
+  // v2.5: Text-Based Editing (delete caption -> slice out [start, end] from V1 & A1 and close gap)
+  const handleDeleteCaptionAndCutVideo = (cap) => {
+    const cutStart = cap.startMs / 1000;
+    const cutEnd = cap.endMs / 1000;
+    const cutLen = Math.max(0.05, cutEnd - cutStart);
+    setCaptions((prev) =>
+      prev
+        .filter((x) => x.id !== cap.id)
+        .map((x) => (x.startMs >= cap.endMs ? { ...x, startMs: Math.max(0, x.startMs - Math.round(cutLen * 1000)), endMs: Math.max(0, x.endMs - Math.round(cutLen * 1000)) } : x))
+    );
+    commitClips((prev) => {
+      const next = [];
+      for (const c of prev) {
+        if (c.track !== "V1" && c.track !== "A1") { next.push(c); continue; }
+        const cEnd = c.start + c.duration;
+        if (cEnd <= cutStart) {
+          next.push(c);
+        } else if (c.start >= cutEnd) {
+          next.push({ ...c, start: Number(Math.max(0, c.start - cutLen).toFixed(2)) });
+        } else {
+          if (cutStart - c.start >= 0.15) {
+            next.push({ ...c, duration: Number((cutStart - c.start).toFixed(2)) });
+          }
+          if (cEnd - cutEnd >= 0.15) {
+            const rightOffset = (c.offset || 0) + (cutEnd - c.start);
+            next.push({ ...c, id: `${c.kind}-tb-${Date.now()}-${Math.random().toString(36).slice(2, 4)}`, start: Number(cutStart.toFixed(2)), duration: Number((cEnd - cutEnd).toFixed(2)), offset: Number(rightOffset.toFixed(2)) });
+          }
+        }
+      }
+      return next;
+    });
+    notify(`✂️ Text-Based Edit: Đã xóa câu & cắt bỏ ${cutLen.toFixed(1)}s trên Timeline!`);
+  };
+
   const addMediaToTrack = (item, track) => {
     const end = clipsRef.current.filter((c) => c.track === track).reduce((a, c) => Math.max(a, c.start + c.duration), 0);
     const clip = {
       id: `c-${Date.now()}-${Math.random().toString(36).slice(2, 4)}`,
-      track, kind: item.kind, mediaId: item.id, name: item.name,
+      track, kind: item.kind, mediaId: item.id, diskPath: item.diskPath || "", mediaUrl: item.mediaUrl || "", name: item.name,
       start: Number(end.toFixed(2)), duration: item.duration || 5, scale: 1, opacity: 1, volume: 1,
     };
     commitClips((p) => [...p, clip]);
@@ -768,26 +882,34 @@ export default function App() {
     if (!canvasRef.current) return;
     setIsExporting(true);
     try {
-      const stream = canvasRef.current.captureStream(fps);
+      const videoStream = canvasRef.current.captureStream(fps);
+      const audioTracks = audioMixer.getAudioTracksForExport(mediaMapRef.current);
+      const combinedStream = new MediaStream([...videoStream.getVideoTracks(), ...audioTracks]);
+      const mimeType = MediaRecorder.isTypeSupported("video/webm;codecs=vp9,opus")
+        ? "video/webm;codecs=vp9,opus"
+        : MediaRecorder.isTypeSupported("video/webm;codecs=vp8,opus")
+        ? "video/webm;codecs=vp8,opus"
+        : "video/webm";
       const chunks = [];
-      const rec = new MediaRecorder(stream, { mimeType: MediaRecorder.isTypeSupported("video/webm;codecs=vp9") ? "video/webm;codecs=vp9" : "video/webm", videoBitsPerSecond: 14_000_000 });
+      const rec = new MediaRecorder(combinedStream, { mimeType, videoBitsPerSecond: 14_000_000, audioBitsPerSecond: 192_000 });
       rec.ondataavailable = (e) => e.data?.size && chunks.push(e.data);
       const done = new Promise((r) => { rec.onstop = () => r(new Blob(chunks, { type: "video/webm" })); });
       playheadRef.current = 0; setPlayheadSec(0); isPlayingRef.current = true; setIsPlaying(true);
+      syncMedia(0, true, true);
       rec.start(200);
       await new Promise((r) => {
         const iv = setInterval(() => {
-          if (!isPlayingRef.current || playheadRef.current >= totalDurRef.current - 0.05) { clearInterval(iv); isPlayingRef.current = false; setIsPlaying(false); r(); }
+          if (!isPlayingRef.current || playheadRef.current >= totalDurRef.current - 0.05) { clearInterval(iv); isPlayingRef.current = false; setIsPlaying(false); syncMedia(totalDurRef.current, false, false); r(); }
         }, 100);
       });
       rec.stop();
       const blob = await done;
       if (format === "mp4" && window.ictcDesktop?.transcodeMp4) {
-        notify("⏳ Đang nén sang MP4 H.264 bằng FFmpeg...");
+        notify("⏳ Đang nén sang MP4 (H.264 + AAC) bằng FFmpeg tích hợp...");
         const bytes = new Uint8Array(await blob.arrayBuffer());
         const res = await window.ictcDesktop.transcodeMp4({ bytes, fileName: `${projectName.replace(/\s+/g, "_")}_${fps}fps`, fps, encoder });
         if (res?.ok) {
-          notify(`✅ Xuất MP4 (${res.usedEncoder}) thành công!`);
+          notify(`✅ Xuất MP4 có đủ hình + tiếng (${res.usedEncoder}) thành công!`);
           setShowExport(false);
           return;
         }
@@ -798,7 +920,7 @@ export default function App() {
       a.href = URL.createObjectURL(blob);
       a.download = `${projectName.replace(/\s+/g, "_")}_${fps}fps.webm`;
       a.click();
-      notify("✅ Xuất Video 60FPS không Watermark thành công!");
+      notify("✅ Xuất Video 60FPS đủ hình + tiếng không Watermark thành công!");
       setShowExport(false);
     } finally { setIsExporting(false); }
   };
@@ -823,9 +945,9 @@ export default function App() {
           projects={projects}
           trashed={trashed}
           lang={lang}
-          onToggleLang={() => setLang((l) => (l === "vi" ? "en" : "vi"))}
+          onToggleLang={toggleLang}
           dark={dark}
-          onToggleTheme={() => setDark((d) => !d)}
+          onToggleTheme={toggleDark}
           onOpenSettings={() => { setSettingsTab("general"); setShowSettings(true); }}
           onOpenUpdateCenter={() => { setSettingsTab("update"); setShowSettings(true); handleCheckUpdate(); }}
           updateInfo={updateInfo}
@@ -874,9 +996,9 @@ export default function App() {
           onClose={() => setShowSettings(false)}
           initialTab={settingsTab}
           lang={lang}
-          onToggleLang={() => setLang((l) => (l === "vi" ? "en" : "vi"))}
+          onToggleLang={toggleLang}
           dark={dark}
-          onToggleTheme={() => setDark((d) => !d)}
+          onToggleTheme={toggleDark}
           appVersion={appVersion}
           updateRepo={updateRepo}
           onChangeUpdateRepo={setUpdateRepo}
@@ -935,7 +1057,7 @@ export default function App() {
           >
             <RefreshCw className="w-3 h-3 text-[#00CAE0]" /> v{appVersion}
           </button>
-          <button type="button" onClick={() => setDark((d) => !d)} className="p-1.5 rounded-lg bg-[#161E2E] border border-[#2A3447]">{dark ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5" />}</button>
+          <button type="button" onClick={toggleDark} className="p-1.5 rounded-lg bg-[#161E2E] border border-[#2A3447]">{dark ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5" />}</button>
           <button type="button" onClick={() => setShowShortcuts(true)} className="px-2 py-1.5 rounded-lg bg-[#161E2E] border border-[#2A3447] flex items-center gap-1"><Keyboard className="w-3.5 h-3.5" /> Phím tắt</button>
           <button type="button" onClick={() => { setSettingsTab("general"); setShowSettings(true); }} className="p-1.5 rounded-lg bg-[#161E2E] border border-[#2A3447]"><Settings className="w-3.5 h-3.5" /></button>
           <button type="button" onClick={() => setShowAi(true)} className="px-2.5 py-1.5 rounded-lg bg-violet-500/20 border border-violet-400/40 text-violet-200 font-bold flex items-center gap-1"><Sparkles className="w-3.5 h-3.5" /> ICTC AI</button>
@@ -952,7 +1074,9 @@ export default function App() {
             onTabChange={setLeftTab}
             mediaBin={mediaBin}
             onImportMedia={handleImportMedia}
+            onPickDesktopMedia={handlePickDesktopMedia}
             onImportSlides={handleImportSlides}
+            onPickDesktopSlides={handlePickDesktopSlides}
             onRecordScreen={handleRecordScreen}
             isRecordingScreen={isRecordingScreen}
             onAddMediaToTrack={addMediaToTrack}
@@ -980,6 +1104,7 @@ export default function App() {
             onApplyAllTransitions={(tr) => { commitClips((p) => p.map((c) => ({ ...c, transition: tr }))); notify("✅ Đã áp dụng chuyển cảnh cho tất cả clip!"); }}
             captions={captions}
             onCaptionsChange={setCaptions}
+            onDeleteCaptionAndCutVideo={handleDeleteCaptionAndCutVideo}
             captionStyle={captionStyle}
             onCaptionStyleChange={setCaptionStyle}
             onAutoGenerateCaptions={(bilingual) => {

@@ -1,9 +1,16 @@
-const { app, BrowserWindow, shell, session, Menu, ipcMain, dialog } = require("electron");
+const { app, BrowserWindow, shell, session, Menu, ipcMain, dialog, protocol, net } = require("electron");
 const path = require("path");
 const fs = require("fs");
 const os = require("os");
 const https = require("https");
+const crypto = require("crypto");
+const { pathToFileURL } = require("url");
 const { spawn } = require("child_process");
+
+// Register custom scheme for persistent local media playback across app restarts
+protocol.registerSchemesAsPrivileged([
+  { scheme: "ictc-media", privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
+]);
 
 // Enable hardware acceleration and WebGL/WebCodecs features for smooth 60fps 4K editing
 app.commandLine.appendSwitch("enable-gpu-rasterization");
@@ -12,6 +19,45 @@ app.commandLine.appendSwitch("ignore-gpu-blocklist");
 
 const DEFAULT_UPDATE_REPO = "huyictc-source/ictc-film-studio";
 let mainWindow = null;
+const allowedMediaPaths = new Set();
+
+function resolveFfmpegPath() {
+  const candidates = [
+    path.join(process.resourcesPath || "", "bin", "ffmpeg.exe"),
+    path.join(__dirname, "..", "resources", "bin", "ffmpeg.exe"),
+  ];
+  for (const c of candidates) {
+    if (c && fs.existsSync(c)) return c;
+  }
+  return "ffmpeg";
+}
+
+function getVaultPath() {
+  return path.join(app.getPath("userData"), "ictc_vault_v2.json");
+}
+
+function registerAllowedMediaPath(filePath) {
+  if (typeof filePath === "string" && filePath.trim()) {
+    allowedMediaPaths.add(path.resolve(filePath));
+  }
+}
+
+function hydrateAllowedPathsFromVault() {
+  try {
+    const vp = getVaultPath();
+    if (!fs.existsSync(vp)) return;
+    const data = JSON.parse(fs.readFileSync(vp, "utf8"));
+    const allProjs = [...(data.projects || []), ...(data.trashed || [])];
+    for (const p of allProjs) {
+      for (const c of p.clips || []) {
+        if (c.diskPath) registerAllowedMediaPath(c.diskPath);
+      }
+      for (const m of p.mediaBin || []) {
+        if (m.diskPath) registerAllowedMediaPath(m.diskPath);
+      }
+    }
+  } catch {}
+}
 
 function parseSemver(v = "0.0.0") {
   const clean = String(v).replace(/^[^0-9]*/, "").split("-")[0];
@@ -27,6 +73,21 @@ function isNewerVersion(latest, current) {
     if (a[i] < b[i]) return false;
   }
   return false;
+}
+
+function extractExpectedSha256(releaseNotes = "") {
+  const m = String(releaseNotes).match(/SHA256[:\s]+([a-fA-F0-9]{64})/);
+  return m ? m[1].toLowerCase() : "";
+}
+
+function computeFileSha256(filePath) {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash("sha256");
+    const stream = fs.createReadStream(filePath);
+    stream.on("data", (chunk) => hash.update(chunk));
+    stream.on("end", () => resolve(hash.digest("hex")));
+    stream.on("error", reject);
+  });
 }
 
 function fetchJson(url) {
@@ -49,22 +110,13 @@ function fetchJson(url) {
         res.setEncoding("utf8");
         res.on("data", (chunk) => (body += chunk));
         res.on("end", () => {
-          if (res.statusCode !== 200) {
-            return reject(new Error(`HTTP ${res.statusCode}`));
-          }
-          try {
-            resolve(JSON.parse(body));
-          } catch (err) {
-            reject(err);
-          }
+          if (res.statusCode !== 200) return reject(new Error(`HTTP ${res.statusCode}`));
+          try { resolve(JSON.parse(body)); } catch (err) { reject(err); }
         });
       }
     );
     req.on("error", reject);
-    req.on("timeout", () => {
-      req.destroy();
-      reject(new Error("Request timeout"));
-    });
+    req.on("timeout", () => { req.destroy(); reject(new Error("Request timeout")); });
   });
 }
 
@@ -83,12 +135,14 @@ async function checkGitHubRelease(repo = DEFAULT_UPDATE_REPO) {
       null;
 
     const available = isNewerVersion(latestVersion, currentVersion);
+    const notes = data.body || "Bản cập nhật mới từ hệ sinh thái ICTC Film.";
     return {
       status: available ? "available" : "up-to-date",
       currentVersion,
       latestVersion,
       releaseName: data.name || `ICTC Film Studio v${latestVersion}`,
-      releaseNotes: data.body || "Bản cập nhật mới cải thiện hiệu năng, giao diện và tính năng dựng phim ICTC Film.",
+      releaseNotes: notes,
+      expectedSha256: extractExpectedSha256(notes),
       downloadUrl: exeAsset ? exeAsset.browser_download_url : data.html_url,
       assetName: exeAsset ? exeAsset.name : `ICTC_Film_Studio_Setup_v${latestVersion}.exe`,
       assetSize: exeAsset ? exeAsset.size : 0,
@@ -112,10 +166,7 @@ function downloadFileWithProgress(url, destPath, onProgress) {
   return new Promise((resolve, reject) => {
     const req = https.get(
       url,
-      {
-        headers: { "User-Agent": `ICTC-Film-Studio/${app.getVersion()}` },
-        timeout: 30000,
-      },
+      { headers: { "User-Agent": `ICTC-Film-Studio/${app.getVersion()}` }, timeout: 30000 },
       (res) => {
         if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
           res.resume();
@@ -140,10 +191,7 @@ function downloadFileWithProgress(url, destPath, onProgress) {
         });
         res.pipe(out);
         out.on("finish", () => out.close(() => resolve(destPath)));
-        out.on("error", (err) => {
-          fs.unlink(destPath, () => {});
-          reject(err);
-        });
+        out.on("error", (err) => { fs.unlink(destPath, () => {}); reject(err); });
       }
     );
     req.on("error", reject);
@@ -159,25 +207,80 @@ function registerIpcHandlers() {
     chrome: process.versions.chrome,
     node: process.versions.node,
     defaultRepo: DEFAULT_UPDATE_REPO,
+    ffmpegBundled: resolveFfmpegPath() !== "ffmpeg",
   }));
 
-  ipcMain.handle("ictc:check-update", async (_evt, repo) => {
-    return checkGitHubRelease(repo || DEFAULT_UPDATE_REPO);
+  // v2.5: Persistent Disk Project Vault (no 5MB localStorage ceiling)
+  ipcMain.handle("ictc:load-vault-projects", () => {
+    try {
+      const vp = getVaultPath();
+      if (!fs.existsSync(vp)) return null;
+      const data = JSON.parse(fs.readFileSync(vp, "utf8"));
+      hydrateAllowedPathsFromVault();
+      return data;
+    } catch {
+      return null;
+    }
   });
 
-  ipcMain.handle("ictc:download-update", async (evt, { url, fileName }) => {
-    if (!url || !/^https:\/\//i.test(url)) {
-      return { ok: false, error: "Đường dẫn tải xuống không hợp lệ." };
+  ipcMain.handle("ictc:save-vault-projects", (_evt, payload) => {
+    try {
+      const vp = getVaultPath();
+      fs.writeFileSync(vp, JSON.stringify(payload, null, 2), "utf8");
+      hydrateAllowedPathsFromVault();
+      return { ok: true, path: vp };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  });
+
+  // v2.5: Native Persistent Media Picker (returns ictc-media:// URLs that survive app restarts)
+  ipcMain.handle("ictc:pick-media-files", async (_evt, { imagesOnly = false } = {}) => {
+    const filters = imagesOnly
+      ? [{ name: "Slide / Hình ảnh", extensions: ["png", "jpg", "jpeg", "webp", "bmp"] }]
+      : [
+          { name: "Tất cả Media (Video/Ảnh/Âm thanh)", extensions: ["mp4", "webm", "mov", "mkv", "avi", "mp3", "wav", "m4a", "ogg", "png", "jpg", "jpeg", "webp"] },
+        ];
+    const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
+      title: imagesOnly ? "Chọn ảnh Slide — ICTC Film Studio" : "Nhập Media vào dự án — ICTC Film Studio",
+      properties: ["openFile", "multiSelections"],
+      filters,
+    });
+    if (canceled || !filePaths.length) return [];
+    return filePaths.map((fp) => {
+      const resolved = path.resolve(fp);
+      registerAllowedMediaPath(resolved);
+      const ext = path.extname(resolved).toLowerCase();
+      const isVid = [".mp4", ".webm", ".mov", ".mkv", ".avi"].includes(ext);
+      const isAud = [".mp3", ".wav", ".m4a", ".ogg"].includes(ext);
+      return {
+        diskPath: resolved,
+        name: path.basename(resolved),
+        kind: isVid ? "video" : isAud ? "audio" : "image",
+        mediaUrl: `ictc-media://local?path=${encodeURIComponent(resolved)}`,
+      };
+    });
+  });
+
+  ipcMain.handle("ictc:check-update", async (_evt, repo) => checkGitHubRelease(repo || DEFAULT_UPDATE_REPO));
+
+  // v2.5: Verified Auto-Update Download with SHA-256 Checksum Integrity Check
+  ipcMain.handle("ictc:download-update", async (evt, { url, fileName, expectedSha256 = "" }) => {
+    if (!url || !/^https:\/\/(github\.com|objects\.githubusercontent\.com|release-assets\.githubusercontent\.com)\//i.test(url)) {
+      return { ok: false, error: "Chỉ cho phép tải bản cập nhật từ máy chủ GitHub chính thức." };
     }
     const safeName = String(fileName || `ICTC_Film_Studio_Update_${Date.now()}.exe`).replace(/[<>:"/\\|?*]+/g, "_");
     const destPath = path.join(app.getPath("downloads"), safeName);
     try {
       await downloadFileWithProgress(url, destPath, (progress) => {
-        if (!evt.sender.isDestroyed()) {
-          evt.sender.send("ictc:update-progress", progress);
-        }
+        if (!evt.sender.isDestroyed()) evt.sender.send("ictc:update-progress", progress);
       });
-      return { ok: true, filePath: destPath };
+      const actualSha256 = await computeFileSha256(destPath);
+      if (expectedSha256 && actualSha256.toLowerCase() !== expectedSha256.toLowerCase()) {
+        try { fs.unlinkSync(destPath); } catch {}
+        return { ok: false, error: "Cảnh báo bảo mật: SHA-256 không khớp! Đã hủy file cài đặt." };
+      }
+      return { ok: true, filePath: destPath, sha256: actualSha256, shaVerified: Boolean(expectedSha256) };
     } catch (err) {
       return { ok: false, error: err.message || "Lỗi tải bản cập nhật" };
     }
@@ -193,18 +296,19 @@ function registerIpcHandlers() {
     return { ok: true };
   });
 
-  // v2.0: Direct FFmpeg MP4 H.264/HEVC GPU Export (with automatic libx264 fallback)
+  // v2.5: Bundled Portable FFmpeg MP4 Export (works on clean PCs without system FFmpeg)
   ipcMain.handle("ictc:transcode-mp4", async (_evt, { bytes, fileName, fps = 60, encoder = "libx264" }) => {
     const safeBase = String(fileName || `ICTC_Film_${Date.now()}`).replace(/\.[^.]+$/, "").replace(/[<>:"/\\|?*]+/g, "_");
     const { canceled, filePath: chosenPath } = await dialog.showSaveDialog(mainWindow, {
-      title: "Lưu Video MP4 — ICTC Film Studio v2.0",
+      title: "Lưu Video MP4 — ICTC Film Studio v2.5",
       defaultPath: path.join(app.getPath("videos") || app.getPath("downloads"), `${safeBase}.mp4`),
-      filters: [{ name: "MP4 Video (H.264)", extensions: ["mp4"] }],
+      filters: [{ name: "MP4 Video (H.264 + AAC)", extensions: ["mp4"] }],
     });
     if (canceled || !chosenPath) return { ok: false, canceled: true };
 
     const tmpIn = path.join(os.tmpdir(), `ictc_in_${Date.now()}.webm`);
     fs.writeFileSync(tmpIn, Buffer.from(bytes));
+    const ffmpegBin = resolveFfmpegPath();
 
     const runFfmpeg = (enc) =>
       new Promise((resolve) => {
@@ -217,7 +321,7 @@ function registerIpcHandlers() {
           "-movflags", "+faststart",
           chosenPath,
         ];
-        const child = spawn("ffmpeg", args, { windowsHide: true });
+        const child = spawn(ffmpegBin, args, { windowsHide: true });
         let stderr = "";
         child.stderr.on("data", (d) => (stderr += d.toString()));
         child.on("error", (err) => resolve({ ok: false, error: err.message }));
@@ -231,12 +335,12 @@ function registerIpcHandlers() {
       res = await runFfmpeg("libx264");
     }
     try { fs.unlinkSync(tmpIn); } catch {}
-    if (!res.ok) return { ok: false, error: `FFmpeg lỗi (${res.error || "chưa cài FFmpeg trong PATH"})` };
+    if (!res.ok) return { ok: false, error: `FFmpeg lỗi (${res.error || "không thể nén MP4"})` };
     shell.showItemInFolder(chosenPath);
     return { ok: true, filePath: chosenPath, usedEncoder };
   });
 
-  // v2.0: Vietnamese AI Voice Synthesis via local Python edge-tts
+  // Vietnamese AI Voice Synthesis via local Python edge-tts
   ipcMain.handle("ictc:tts-vietnamese", async (_evt, { text, voice = "vi-VN-HoaiMyNeural", rate = "+0%" }) => {
     const cleanText = String(text || "").trim();
     if (!cleanText) return { ok: false, error: "Chưa nhập nội dung cần đọc." };
@@ -261,10 +365,19 @@ function registerIpcHandlers() {
     });
   });
 
-  // v2.0: Real Vietnamese Auto-Subtitles via local Python faster-whisper
-  ipcMain.handle("ictc:whisper-transcribe", async (_evt, { bytes, ext = "mp4", modelSize = "base" }) => {
-    const tmpMedia = path.join(os.tmpdir(), `ictc_wh_${Date.now()}.${ext}`);
-    fs.writeFileSync(tmpMedia, Buffer.from(bytes));
+  // Real Vietnamese Auto-Subtitles via local Python faster-whisper
+  ipcMain.handle("ictc:whisper-transcribe", async (_evt, { bytes, diskPath = "", ext = "mp4", modelSize = "base" }) => {
+    let mediaPath = "";
+    let cleanup = false;
+    if (diskPath && allowedMediaPaths.has(path.resolve(diskPath)) && fs.existsSync(diskPath)) {
+      mediaPath = path.resolve(diskPath);
+    } else if (bytes) {
+      mediaPath = path.join(os.tmpdir(), `ictc_wh_${Date.now()}.${ext}`);
+      fs.writeFileSync(mediaPath, Buffer.from(bytes));
+      cleanup = true;
+    } else {
+      return { ok: false, error: "Không tìm thấy file media để nhận diện giọng nói." };
+    }
     const pyCode = [
       "import sys, json",
       "from faster_whisper import WhisperModel",
@@ -274,13 +387,13 @@ function registerIpcHandlers() {
       "print(json.dumps(out, ensure_ascii=False))",
     ].join("\n");
     return new Promise((resolve) => {
-      const child = spawn("python", ["-c", pyCode, tmpMedia, modelSize], { windowsHide: true });
+      const child = spawn("python", ["-c", pyCode, mediaPath, modelSize], { windowsHide: true });
       let out = "", err = "";
       child.stdout.on("data", (d) => (out += d.toString()));
       child.stderr.on("data", (d) => (err += d.toString()));
-      child.on("error", (e) => { try { fs.unlinkSync(tmpMedia); } catch {} resolve({ ok: false, error: e.message }); });
+      child.on("error", (e) => { if (cleanup) try { fs.unlinkSync(mediaPath); } catch {} resolve({ ok: false, error: e.message }); });
       child.on("close", (code) => {
-        try { fs.unlinkSync(tmpMedia); } catch {}
+        if (cleanup) try { fs.unlinkSync(mediaPath); } catch {}
         if (code !== 0) return resolve({ ok: false, error: err.slice(-260) || "Chưa cài faster-whisper (pip install faster-whisper)" });
         try {
           const parsed = JSON.parse(out.trim().split("\n").pop() || "[]");
@@ -308,7 +421,7 @@ function createWindow() {
       preload: path.join(__dirname, "preload.cjs"),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
       webSecurity: true,
       backgroundThrottling: false,
     },
@@ -316,7 +429,6 @@ function createWindow() {
 
   Menu.setApplicationMenu(null);
 
-  // Grant microphone/media permissions for Voiceover Recording & Teleprompter inside NLE
   session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
     const allowed = ["media", "microphone", "audioCapture", "fullscreen", "clipboard-read", "clipboard-sanitized-write"];
     callback(allowed.includes(permission));
@@ -331,18 +443,14 @@ function createWindow() {
   });
 
   const isDev = !app.isPackaged && process.env.ICTC_DEV === "1";
-  if (isDev) {
-    mainWindow.loadURL("http://localhost:5175");
-  } else {
-    mainWindow.loadFile(path.join(__dirname, "../dist/index.html"));
-  }
+  if (isDev) mainWindow.loadURL("http://localhost:5175");
+  else mainWindow.loadFile(path.join(__dirname, "../dist/index.html"));
 
   mainWindow.once("ready-to-show", () => {
     mainWindow.maximize();
     mainWindow.show();
   });
 
-  // Silent background update check 6 seconds after launch
   mainWindow.webContents.once("did-finish-load", () => {
     setTimeout(async () => {
       if (!mainWindow || mainWindow.isDestroyed()) return;
@@ -353,9 +461,7 @@ function createWindow() {
     }, 6000);
   });
 
-  mainWindow.on("closed", () => {
-    mainWindow = null;
-  });
+  mainWindow.on("closed", () => { mainWindow = null; });
 }
 
 const gotLock = app.requestSingleInstanceLock();
@@ -370,15 +476,24 @@ if (!gotLock) {
   });
 
   app.whenReady().then(() => {
+    hydrateAllowedPathsFromVault();
+    protocol.handle("ictc-media", (request) => {
+      try {
+        const u = new URL(request.url);
+        const rawPath = u.searchParams.get("path") || "";
+        const resolved = path.resolve(rawPath);
+        if (!allowedMediaPaths.has(resolved) || !fs.existsSync(resolved)) {
+          return new Response("Forbidden or Not Found", { status: 403 });
+        }
+        return net.fetch(pathToFileURL(resolved).toString());
+      } catch {
+        return new Response("Bad Request", { status: 400 });
+      }
+    });
     registerIpcHandlers();
     createWindow();
   });
 
-  app.on("window-all-closed", () => {
-    if (process.platform !== "darwin") app.quit();
-  });
-
-  app.on("activate", () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
-  });
+  app.on("window-all-closed", () => { if (process.platform !== "darwin") app.quit(); });
+  app.on("activate", () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 }
