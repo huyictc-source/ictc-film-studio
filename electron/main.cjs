@@ -1,7 +1,9 @@
-const { app, BrowserWindow, shell, session, Menu, ipcMain } = require("electron");
+const { app, BrowserWindow, shell, session, Menu, ipcMain, dialog } = require("electron");
 const path = require("path");
 const fs = require("fs");
+const os = require("os");
 const https = require("https");
+const { spawn } = require("child_process");
 
 // Enable hardware acceleration and WebGL/WebCodecs features for smooth 60fps 4K editing
 app.commandLine.appendSwitch("enable-gpu-rasterization");
@@ -189,6 +191,105 @@ function registerIpcHandlers() {
     if (openErr) return { ok: false, error: openErr };
     setTimeout(() => app.quit(), 800);
     return { ok: true };
+  });
+
+  // v2.0: Direct FFmpeg MP4 H.264/HEVC GPU Export (with automatic libx264 fallback)
+  ipcMain.handle("ictc:transcode-mp4", async (_evt, { bytes, fileName, fps = 60, encoder = "libx264" }) => {
+    const safeBase = String(fileName || `ICTC_Film_${Date.now()}`).replace(/\.[^.]+$/, "").replace(/[<>:"/\\|?*]+/g, "_");
+    const { canceled, filePath: chosenPath } = await dialog.showSaveDialog(mainWindow, {
+      title: "Lưu Video MP4 — ICTC Film Studio v2.0",
+      defaultPath: path.join(app.getPath("videos") || app.getPath("downloads"), `${safeBase}.mp4`),
+      filters: [{ name: "MP4 Video (H.264)", extensions: ["mp4"] }],
+    });
+    if (canceled || !chosenPath) return { ok: false, canceled: true };
+
+    const tmpIn = path.join(os.tmpdir(), `ictc_in_${Date.now()}.webm`);
+    fs.writeFileSync(tmpIn, Buffer.from(bytes));
+
+    const runFfmpeg = (enc) =>
+      new Promise((resolve) => {
+        const args = [
+          "-y", "-i", tmpIn,
+          "-c:v", enc,
+          "-r", String(fps || 60),
+          "-pix_fmt", "yuv420p",
+          "-c:a", "aac", "-b:a", "192k",
+          "-movflags", "+faststart",
+          chosenPath,
+        ];
+        const child = spawn("ffmpeg", args, { windowsHide: true });
+        let stderr = "";
+        child.stderr.on("data", (d) => (stderr += d.toString()));
+        child.on("error", (err) => resolve({ ok: false, error: err.message }));
+        child.on("close", (code) => resolve({ ok: code === 0, error: stderr.slice(-300) }));
+      });
+
+    let usedEncoder = encoder || "libx264";
+    let res = await runFfmpeg(usedEncoder);
+    if (!res.ok && usedEncoder !== "libx264") {
+      usedEncoder = "libx264";
+      res = await runFfmpeg("libx264");
+    }
+    try { fs.unlinkSync(tmpIn); } catch {}
+    if (!res.ok) return { ok: false, error: `FFmpeg lỗi (${res.error || "chưa cài FFmpeg trong PATH"})` };
+    shell.showItemInFolder(chosenPath);
+    return { ok: true, filePath: chosenPath, usedEncoder };
+  });
+
+  // v2.0: Vietnamese AI Voice Synthesis via local Python edge-tts
+  ipcMain.handle("ictc:tts-vietnamese", async (_evt, { text, voice = "vi-VN-HoaiMyNeural", rate = "+0%" }) => {
+    const cleanText = String(text || "").trim();
+    if (!cleanText) return { ok: false, error: "Chưa nhập nội dung cần đọc." };
+    const tmpOut = path.join(os.tmpdir(), `ictc_tts_${Date.now()}.mp3`);
+    return new Promise((resolve) => {
+      const child = spawn("python", ["-m", "edge_tts", "--voice", voice, "--rate", rate, "--text", cleanText, "--write-media", tmpOut], { windowsHide: true });
+      let errOut = "";
+      child.stderr.on("data", (d) => (errOut += d.toString()));
+      child.on("error", (err) => resolve({ ok: false, fallbackWebSpeech: true, error: err.message }));
+      child.on("close", (code) => {
+        if (code !== 0 || !fs.existsSync(tmpOut)) {
+          return resolve({ ok: false, fallbackWebSpeech: true, error: errOut.slice(-240) || "Chưa cài edge-tts (pip install edge-tts)" });
+        }
+        try {
+          const b64 = fs.readFileSync(tmpOut).toString("base64");
+          fs.unlinkSync(tmpOut);
+          resolve({ ok: true, base64: b64, mime: "audio/mpeg" });
+        } catch (e) {
+          resolve({ ok: false, error: e.message });
+        }
+      });
+    });
+  });
+
+  // v2.0: Real Vietnamese Auto-Subtitles via local Python faster-whisper
+  ipcMain.handle("ictc:whisper-transcribe", async (_evt, { bytes, ext = "mp4", modelSize = "base" }) => {
+    const tmpMedia = path.join(os.tmpdir(), `ictc_wh_${Date.now()}.${ext}`);
+    fs.writeFileSync(tmpMedia, Buffer.from(bytes));
+    const pyCode = [
+      "import sys, json",
+      "from faster_whisper import WhisperModel",
+      "model = WhisperModel(sys.argv[2], device='auto', compute_type='int8')",
+      "segs, _ = model.transcribe(sys.argv[1], language='vi', vad_filter=True)",
+      "out = [{'startMs': int(s.start*1000), 'endMs': int(s.end*1000), 'text': s.text.strip()} for s in segs if s.text.strip()]",
+      "print(json.dumps(out, ensure_ascii=False))",
+    ].join("\n");
+    return new Promise((resolve) => {
+      const child = spawn("python", ["-c", pyCode, tmpMedia, modelSize], { windowsHide: true });
+      let out = "", err = "";
+      child.stdout.on("data", (d) => (out += d.toString()));
+      child.stderr.on("data", (d) => (err += d.toString()));
+      child.on("error", (e) => { try { fs.unlinkSync(tmpMedia); } catch {} resolve({ ok: false, error: e.message }); });
+      child.on("close", (code) => {
+        try { fs.unlinkSync(tmpMedia); } catch {}
+        if (code !== 0) return resolve({ ok: false, error: err.slice(-260) || "Chưa cài faster-whisper (pip install faster-whisper)" });
+        try {
+          const parsed = JSON.parse(out.trim().split("\n").pop() || "[]");
+          resolve({ ok: true, captions: parsed });
+        } catch (e) {
+          resolve({ ok: false, error: e.message });
+        }
+      });
+    });
   });
 }
 

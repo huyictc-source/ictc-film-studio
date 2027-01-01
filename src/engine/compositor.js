@@ -1,7 +1,73 @@
-// ICTC Film Studio — Real-Time 60FPS Multi-Track Canvas Compositor
-// Renders Video/Image/Color/PIP, 3D VFX, Effects, Filters, Masks, 17 Motion Graphics, Text, Karaoke/Bilingual Captions, Brand Bug, Safe Zone & Grid.
+// ICTC Film Studio v2.0 — Real-Time 60FPS Multi-Track Canvas Compositor
+// Renders Video/Image/Color/PIP, Keyframe Interpolation, Chroma Key, 3D VFX, Effects, Filters, Masks, 17 Motion Graphics, Text, Captions, Brand Bug & Smart Snap Guides.
 
 import { COLOR_FILTERS } from "../data/catalogs";
+
+let chromaOffscreen = null;
+function getChromaCanvas(w, h) {
+  if (!chromaOffscreen) chromaOffscreen = document.createElement("canvas");
+  if (chromaOffscreen.width !== w || chromaOffscreen.height !== h) {
+    chromaOffscreen.width = w;
+    chromaOffscreen.height = h;
+  }
+  return chromaOffscreen;
+}
+
+function hexToRgb(hex = "#00ff00") {
+  const clean = String(hex).replace("#", "");
+  const n = parseInt(clean.length === 3 ? clean.split("").map((c) => c + c).join("") : clean, 16) || 0x00ff00;
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+function drawWithChromaKey(ctx, el, dx, dy, dw, dh, chroma) {
+  const kw = Math.min(480, Math.max(64, Math.round(dw)));
+  const kh = Math.min(270, Math.max(64, Math.round(dh)));
+  const off = getChromaCanvas(kw, kh);
+  const octx = off.getContext("2d", { willReadFrequently: true });
+  octx.clearRect(0, 0, kw, kh);
+  octx.drawImage(el, 0, 0, kw, kh);
+  const img = octx.getImageData(0, 0, kw, kh);
+  const data = img.data;
+  const [kr, kg, kb] = hexToRgb(chroma.color || "#00b140");
+  const tol = (chroma.tolerance ?? 75) * 1.4;
+  const soft = Math.max(12, tol * 0.25);
+  for (let i = 0; i < data.length; i += 4) {
+    const dist = Math.hypot(data[i] - kr, data[i + 1] - kg, data[i + 2] - kb);
+    if (dist < tol) {
+      data[i + 3] = 0;
+    } else if (dist < tol + soft) {
+      data[i + 3] = Math.round(((dist - tol) / soft) * data[i + 3]);
+    }
+  }
+  octx.putImageData(img, 0, 0);
+  ctx.drawImage(off, dx, dy, dw, dh);
+}
+
+/**
+ * Evaluate linearly interpolated Keyframes for (x, y, scale, opacity, rotation) at localSec.
+ */
+function sampleKeyframes(clip, localSec) {
+  const kfs = clip.keyframes;
+  if (!Array.isArray(kfs) || kfs.length === 0) return null;
+  const sorted = [...kfs].sort((a, b) => a.t - b.t);
+  if (localSec <= sorted[0].t) return sorted[0];
+  if (localSec >= sorted[sorted.length - 1].t) return sorted[sorted.length - 1];
+  for (let i = 0; i < sorted.length - 1; i++) {
+    const a = sorted[i], b = sorted[i + 1];
+    if (localSec >= a.t && localSec <= b.t) {
+      const p = (localSec - a.t) / Math.max(0.001, b.t - a.t);
+      const lerp = (v1, v2, def) => (v1 ?? def) + ((v2 ?? def) - (v1 ?? def)) * p;
+      return {
+        x: lerp(a.x, b.x, clip.x ?? 0.5),
+        y: lerp(a.y, b.y, clip.y ?? 0.5),
+        scale: lerp(a.scale, b.scale, clip.scale ?? 1),
+        opacity: lerp(a.opacity, b.opacity, clip.opacity ?? 1),
+        rotation: lerp(a.rotation, b.rotation, clip.rotation ?? 0),
+      };
+    }
+  }
+  return sorted[0];
+}
 
 function computeAnim(clip, localSec) {
   const dur = Math.max(0.2, clip.duration || 1);
@@ -341,6 +407,8 @@ export function renderFrame(canvas, {
   activeEffect = "none",
   splitCompare = false,
   brandBug = null,
+  selectedClipId = null,
+  snapGuides = null,
 }) {
   const ctx = canvas.getContext("2d");
   const w = canvas.width, h = canvas.height;
@@ -367,20 +435,24 @@ export function renderFrame(canvas, {
   for (const clip of visualClips) {
     const localSec = Math.max(0, playheadSec - clip.start);
     const anim = computeAnim(clip, localSec);
-    const sc = (clip.scale ?? 1) * anim.sc;
+    const kf = sampleKeyframes(clip, localSec);
+    const baseScale = kf?.scale ?? clip.scale ?? 1;
+    const baseRot = kf?.rotation ?? clip.rotation ?? 0;
+    const baseAlpha = kf?.opacity ?? anim.alpha;
+    const sc = baseScale * anim.sc;
     const isPip = clip.track !== "V1";
     const boxW = (isPip ? w * 0.42 : w) * sc;
     const boxH = (isPip ? h * 0.42 : h) * sc;
-    const cx = (clip.x ?? (isPip ? 0.76 : 0.5)) * w + anim.dx;
-    const cy = (clip.y ?? (isPip ? 0.72 : 0.5)) * h + anim.dy;
+    const cx = (kf?.x ?? clip.x ?? (isPip ? 0.76 : 0.5)) * w + anim.dx;
+    const cy = (kf?.y ?? clip.y ?? (isPip ? 0.72 : 0.5)) * h + anim.dy;
     const bx = cx - boxW / 2, by = cy - boxH / 2;
 
     ctx.save();
-    ctx.globalAlpha = Math.max(0, Math.min(1, anim.alpha));
+    ctx.globalAlpha = Math.max(0, Math.min(1, baseAlpha));
     ctx.globalCompositeOperation = clip.blendMode || "source-over";
     ctx.filter = splitCompare ? "none" : buildFilterCss(clip, adjLayer);
     ctx.translate(cx, cy);
-    if ((clip.rotation || 0) + anim.rot) ctx.rotate((((clip.rotation || 0) + anim.rot) * Math.PI) / 180);
+    if (baseRot + anim.rot) ctx.rotate(((baseRot + anim.rot) * Math.PI) / 180);
     if (clip.flipH || clip.flipV) ctx.scale(clip.flipH ? -1 : 1, clip.flipV ? -1 : 1);
     ctx.translate(-cx, -cy);
     applyMask(ctx, clip.mask, bx, by, boxW, boxH);
@@ -406,10 +478,24 @@ export function renderFrame(canvas, {
           ctx.drawImage(el, bx - 20, by - 20, boxW + 40, boxH + 40);
           ctx.restore();
         }
-        ctx.drawImage(el, dx, dy, dw, dh);
+        if (clip.chromaKey?.enabled) {
+          drawWithChromaKey(ctx, el, dx, dy, dw, dh, clip.chromaKey);
+        } else {
+          ctx.drawImage(el, dx, dy, dw, dh);
+        }
       }
     }
     ctx.restore();
+
+    // Direct selection bounding box for PIP/selected visual clip
+    if (selectedClipId && clip.id === selectedClipId && isPip) {
+      ctx.save();
+      ctx.strokeStyle = "#00CAE0";
+      ctx.lineWidth = 2;
+      ctx.setLineDash([6, 4]);
+      ctx.strokeRect(bx, by, boxW, boxH);
+      ctx.restore();
+    }
   }
 
   // 2. 3D VFX Layers
@@ -558,6 +644,24 @@ export function renderFrame(canvas, {
     ctx.font = "800 12px 'Segoe UI', sans-serif";
     ctx.fillText("BEFORE", w / 2 - 62, 24);
     ctx.fillText("AFTER", w / 2 + 12, 24);
+    ctx.restore();
+  }
+
+  // 7. Smart Snap Guides while dragging directly on Canvas
+  if (snapGuides?.x) {
+    ctx.save();
+    ctx.strokeStyle = "#F59E0B";
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([6, 4]);
+    ctx.beginPath(); ctx.moveTo(w / 2, 0); ctx.lineTo(w / 2, h); ctx.stroke();
+    ctx.restore();
+  }
+  if (snapGuides?.y) {
+    ctx.save();
+    ctx.strokeStyle = "#F59E0B";
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([6, 4]);
+    ctx.beginPath(); ctx.moveTo(0, h / 2); ctx.lineTo(w, h / 2); ctx.stroke();
     ctx.restore();
   }
 }

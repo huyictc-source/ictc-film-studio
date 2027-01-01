@@ -23,6 +23,7 @@ import {
   Sun,
 } from "lucide-react";
 import { ASPECT_RATIOS, ICTC_APP_META, VIRAL_TEMPLATES } from "./data/catalogs";
+import { detectNonSilentSegments, extractWaveformPeaks } from "./engine/audioAnalyze";
 import { synthesizeAudioAsset } from "./engine/audioSynth";
 import { renderFrame } from "./engine/compositor";
 import { downloadTextFile } from "./engine/exporters";
@@ -121,6 +122,22 @@ export default function App() {
 
   const [brandBug, setBrandBug] = useState({ enabled: false, text: "ICTC FILM • 4K", position: "top-right", opacity: 0.78 });
   const [showBrandPopover, setShowBrandPopover] = useState(false);
+
+  // v2.0 Pro Engine State: Waveforms, Silence Cut, Ducking, Brand Kit, AI Voice, Whisper, Direct Canvas Snap
+  const [waveformMap, setWaveformMap] = useState({});
+  const mediaBlobRef = useRef(new Map());
+  const [isCuttingSilence, setIsCuttingSilence] = useState(false);
+  const [audioDucking, setAudioDucking] = useState(true);
+  const [isGeneratingVoice, setIsGeneratingVoice] = useState(false);
+  const [isRunningWhisper, setIsRunningWhisper] = useState(false);
+  const [snapGuides, setSnapGuides] = useState({ x: false, y: false });
+  const [brandKit, setBrandKit] = useState(() => {
+    try { return JSON.parse(localStorage.getItem("ictc_brand_kit_v2") || "null") || { orgName: "ICTC FILM STUDIO", accentColor: "#00CAE0" }; }
+    catch { return { orgName: "ICTC FILM STUDIO", accentColor: "#00CAE0" }; }
+  });
+  useEffect(() => {
+    try { localStorage.setItem("ictc_brand_kit_v2", JSON.stringify(brandKit)); } catch {}
+  }, [brandKit]);
 
   // Player & Timeline Controls
   const [playheadSec, setPlayheadSec] = useState(0);
@@ -327,7 +344,11 @@ export default function App() {
         if (forceSeek || Math.abs((el.currentTime || 0) - target) > 0.25) {
           try { el.currentTime = Math.min(el.duration || target, target); } catch {}
         }
-        el.volume = trackStates[c.track]?.muted ? 0 : Math.max(0, Math.min(1, c.volume ?? 1));
+        const a1VoiceActive = audioDucking && clipsRef.current.some(
+          (x) => x.track === "A1" && !x.disabled && tSec >= x.start && tSec < x.start + x.duration
+        );
+        const duckFactor = a1VoiceActive && c.track.startsWith("A") && c.track !== "A1" ? 0.28 : 1;
+        el.volume = trackStates[c.track]?.muted ? 0 : Math.max(0, Math.min(1, (c.volume ?? 1) * duckFactor));
         el.playbackRate = Math.max(0.25, Math.min(4, (c.speed ?? 1) * playSpeed));
         if (playing) el.play().catch(() => {});
         else if (!el.paused) el.pause();
@@ -336,7 +357,7 @@ export default function App() {
     for (const [id, el] of mediaMapRef.current.entries()) {
       if (el instanceof HTMLMediaElement && !activeIds.has(id) && !el.paused) el.pause();
     }
-  }, [trackStates, playSpeed]);
+  }, [trackStates, playSpeed, audioDucking]);
 
   // 60FPS Canvas Render Loop + Live Lumetri Scopes
   useEffect(() => {
@@ -382,6 +403,8 @@ export default function App() {
         activeEffect,
         splitCompare,
         brandBug,
+        selectedClipId,
+        snapGuides,
       });
 
       // Live Lumetri Luma Histogram
@@ -406,7 +429,7 @@ export default function App() {
     };
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, [mode, aspectRatio, captionStyle, trackStates, overlays, activeEffect, splitCompare, brandBug, playSpeed, syncMedia]);
+  }, [mode, aspectRatio, captionStyle, trackStates, overlays, activeEffect, splitCompare, brandBug, selectedClipId, snapGuides, playSpeed, syncMedia]);
 
   // Keyboard Shortcuts
   useEffect(() => {
@@ -467,6 +490,10 @@ export default function App() {
         if (isVid) el.playsInline = true;
         await new Promise((r) => { el.onloadedmetadata = () => { dur = Number((el.duration || 6).toFixed(2)); r(); }; el.onerror = r; });
         mediaMapRef.current.set(id, el);
+        mediaBlobRef.current.set(id, file);
+        extractWaveformPeaks(file, 64).then((peaks) => {
+          if (peaks.length) setWaveformMap((prev) => ({ ...prev, [id]: peaks }));
+        }).catch(() => {});
       } else {
         const img = new Image(); img.src = url;
         await new Promise((r) => { img.onload = r; img.onerror = r; });
@@ -477,6 +504,170 @@ export default function App() {
       addMediaToTrack(item, isAud ? "A1" : "V1");
     }
     e.target.value = "";
+  };
+
+  // v2.0: Slide-to-Video (batch import multiple presentation images onto V1 with fade transitions & markers)
+  const handleImportSlides = async (e) => {
+    const files = Array.from(e.target.files || []).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+    if (!files.length) return;
+    let cur = clipsRef.current.filter((c) => c.track === "V1").reduce((a, c) => Math.max(a, c.start + c.duration), 0);
+    const newClips = [];
+    const newMarkers = [];
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i];
+      const url = URL.createObjectURL(file);
+      const id = `sl-${Date.now()}-${i}`;
+      const img = new Image(); img.src = url;
+      await new Promise((r) => { img.onload = r; img.onerror = r; });
+      mediaMapRef.current.set(id, img);
+      setMediaBin((p) => [{ id, name: file.name, kind: "image", duration: 5, url }, ...p]);
+      newClips.push({ id: `c-sl-${Date.now()}-${i}`, track: "V1", kind: "image", mediaId: id, name: `Slide ${i + 1}: ${file.name}`, start: Number(cur.toFixed(2)), duration: 5, scale: 1, opacity: 1, transition: "fade" });
+      newMarkers.push({ time: Number(cur.toFixed(2)), label: `Slide ${i + 1}` });
+      cur += 5;
+    }
+    commitClips((p) => [...p, ...newClips]);
+    setMarkers((p) => [...p, ...newMarkers]);
+    notify(`🎞️ Slide-to-Video: Đã dàn ${files.length} slide lên V1 kèm chuyển cảnh mượt!`);
+    e.target.value = "";
+  };
+
+  // v2.0: Auto Silence Cut (RMS silence detection & automatic clip slicing)
+  const handleAutoSilenceCut = async () => {
+    const target = clips.find((c) => c.id === selectedClipId);
+    if (!target || !target.mediaId) return notify("Chọn 1 clip Video/Audio có âm thanh để cắt im lặng!");
+    const blob = mediaBlobRef.current.get(target.mediaId);
+    if (!blob) return notify("Clip này chưa có dữ liệu âm thanh gốc để phân tích!");
+    setIsCuttingSilence(true);
+    try {
+      const segs = await detectNonSilentSegments(blob, { threshold: 0.022, minSilenceSec: 0.55, padSec: 0.1 });
+      if (!segs.length) return notify("Không phát hiện khoảng im lặng đáng kể nào.");
+      let cursor = target.start;
+      const sliced = segs.map((s, idx) => {
+        const d = Number(Math.max(0.35, s.end - s.start).toFixed(2));
+        const item = { ...target, id: `${target.kind}-sc-${Date.now()}-${idx}`, start: Number(cursor.toFixed(2)), duration: d, offset: Number(s.start.toFixed(2)), name: `${target.name} #${idx + 1}` };
+        cursor += d;
+        return item;
+      });
+      commitClips((p) => p.flatMap((c) => (c.id === target.id ? sliced : [c])));
+      notify(`✂️ Auto Silence Cut: Đã cắt gọn thành ${sliced.length} đoạn nói mạch lạc!`);
+    } finally {
+      setIsCuttingSilence(false);
+    }
+  };
+
+  // v2.0: Vietnamese AI Voice (Edge-TTS via Electron IPC)
+  const handleGenerateAiVoice = async (text, voice) => {
+    if (!String(text || "").trim()) return notify("Vui lòng nhập nội dung cần đọc!");
+    setIsGeneratingVoice(true);
+    try {
+      if (window.ictcDesktop?.ttsVietnamese) {
+        const res = await window.ictcDesktop.ttsVietnamese({ text, voice, rate: "+0%" });
+        if (res?.ok && res.base64) {
+          const bin = Uint8Array.from(atob(res.base64), (c) => c.charCodeAt(0));
+          const blob = new Blob([bin], { type: res.mime || "audio/mpeg" });
+          const url = URL.createObjectURL(blob);
+          const mid = `tts-${Date.now()}`;
+          const aud = new Audio(url);
+          await new Promise((r) => { aud.onloadedmetadata = r; aud.onerror = r; });
+          const dur = Number((aud.duration || 4).toFixed(2));
+          mediaMapRef.current.set(mid, aud);
+          mediaBlobRef.current.set(mid, blob);
+          extractWaveformPeaks(blob, 64).then((pk) => pk.length && setWaveformMap((m) => ({ ...m, [mid]: pk }))).catch(() => {});
+          const startAt = Number(playheadRef.current.toFixed(2));
+          commitClips((p) => [...p, { id: `a-tts-${Date.now()}`, track: "A1", kind: "audio", mediaId: mid, name: `🎙️ AI Voice (${voice.includes("HoaiMy") ? "Hoài My" : "Nam Minh"})`, start: startAt, duration: dur, volume: 1 }]);
+          setCaptions((prev) => [...prev, { id: `cap-tts-${Date.now()}`, startMs: Math.round(startAt * 1000), endMs: Math.round((startAt + dur) * 1000), text: text.trim(), secondary: "" }]);
+          notify("🎙️ Đã tạo giọng đọc AI tiếng Việt & chèn vào A1 + Phụ đề!");
+          return;
+        }
+        notify(`⚠️ ${res?.error || "Chưa cài edge-tts (chạy: pip install edge-tts)"}`);
+      } else {
+        notify("💡 Giọng đọc Edge-TTS chạy trên bản Desktop (.exe). Hãy cài đặt ICTC Film Studio Desktop!");
+      }
+    } finally {
+      setIsGeneratingVoice(false);
+    }
+  };
+
+  // v2.0: Real Vietnamese Auto-Subtitles via Faster-Whisper IPC
+  const handleRunWhisperCaptions = async () => {
+    const target = clips.find((c) => c.id === selectedClipId) || clips.find((c) => c.mediaId && (c.kind === "video" || c.kind === "audio"));
+    if (!target || !target.mediaId) return notify("Hãy nhập và chọn 1 clip Video/Audio trước!");
+    const blob = mediaBlobRef.current.get(target.mediaId);
+    if (!blob) return notify("Không tìm thấy file media gốc để nhận diện giọng nói.");
+    if (!window.ictcDesktop?.whisperTranscribe) return notify("💡 Faster-Whisper chạy trực tiếp trên bản Desktop (.exe)!");
+    setIsRunningWhisper(true);
+    try {
+      const buf = new Uint8Array(await blob.arrayBuffer());
+      const ext = (blob.name?.split(".").pop() || "mp4").toLowerCase();
+      const res = await window.ictcDesktop.whisperTranscribe({ bytes: buf, ext, modelSize: "base" });
+      if (res?.ok && Array.isArray(res.captions) && res.captions.length) {
+        const offsetMs = Math.round((target.start || 0) * 1000);
+        setCaptions(res.captions.map((c, idx) => ({ id: `wh-${Date.now()}-${idx}`, startMs: c.startMs + offsetMs, endMs: c.endMs + offsetMs, text: c.text, secondary: "" })));
+        notify(`✨ Faster-Whisper: Đã tạo ${res.captions.length} câu phụ đề tiếng Việt chuẩn!`);
+      } else {
+        notify(`⚠️ ${res?.error || "Chưa cài faster-whisper (chạy: pip install faster-whisper)"}`);
+      }
+    } finally {
+      setIsRunningWhisper(false);
+    }
+  };
+
+  // v2.0: Auto Reframe 16:9 <-> 9:16
+  const handleAutoReframe = () => {
+    const nextRatio = aspectRatio === "9:16" ? "16:9" : "9:16";
+    setAspectRatio(nextRatio);
+    commitClips((prev) =>
+      prev.map((c) => {
+        if (c.kind === "text") return { ...c, fontSize: nextRatio === "9:16" ? Math.min(38, c.fontSize || 40) : Math.max(42, c.fontSize || 42) };
+        if (c.kind === "mograph") return { ...c, scale: nextRatio === "9:16" ? 0.78 : 1 };
+        return c;
+      })
+    );
+    notify(`📐 Auto Reframe: Đã chuyển sang ${nextRatio} & tự căn bố cục!`);
+  };
+
+  // v2.0: Apply ICTC Brand Kit in 1 click
+  const handleApplyBrandKit = () => {
+    commitClips((prev) => prev.map((c) => (c.kind === "mograph" ? { ...c, accentColor: brandKit.accentColor } : c)));
+    setBrandBug((b) => ({ ...b, enabled: true, text: brandKit.orgName || "ICTC FILM STUDIO" }));
+    notify(`🎨 Đã áp dụng Brand Kit "${brandKit.orgName}" toàn dự án!`);
+  };
+
+  // v2.0: Direct Canvas Pointer Drag & Wheel Scale
+  const handleCanvasPointerDown = (e) => {
+    const sel = clipsRef.current.find((c) => c.id === selectedClipId);
+    if (!sel || !canvasRef.current) return;
+    if (sel.kind !== "text" && sel.kind !== "mograph" && sel.track === "V1" && sel.kind !== "video" && sel.kind !== "image") return;
+    const rect = canvasRef.current.getBoundingClientRect();
+    const sx = e.clientX, sy = e.clientY;
+    const isPip = sel.track !== "V1" && sel.track.startsWith("V");
+    const origX = sel.x ?? (isPip ? 0.76 : 0.5);
+    const origY = sel.y ?? (sel.kind === "text" ? 0.25 : sel.kind === "mograph" ? 0.8 : isPip ? 0.72 : 0.5);
+
+    const onMove = (ev) => {
+      let nx = origX + (ev.clientX - sx) / Math.max(1, rect.width);
+      let ny = origY + (ev.clientY - sy) / Math.max(1, rect.height);
+      const snapX = Math.abs(nx - 0.5) < 0.025;
+      const snapY = Math.abs(ny - 0.5) < 0.025;
+      if (snapX) nx = 0.5;
+      if (snapY) ny = 0.5;
+      setSnapGuides({ x: snapX, y: snapY });
+      setClips((p) => p.map((c) => (c.id === sel.id ? { ...c, x: Number(nx.toFixed(3)), y: Number(ny.toFixed(3)) } : c)));
+    };
+    const onUp = () => {
+      setSnapGuides({ x: false, y: false });
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+
+  const handleCanvasWheel = (e) => {
+    if (!e.ctrlKey || !selectedClipId) return;
+    e.preventDefault();
+    const delta = e.deltaY < 0 ? 0.06 : -0.06;
+    setClips((p) => p.map((c) => (c.id === selectedClipId ? { ...c, scale: Number(Math.max(0.25, Math.min(2.5, (c.scale ?? 1) + delta)).toFixed(2)) } : c)));
   };
 
   const addMediaToTrack = (item, track) => {
@@ -573,12 +764,13 @@ export default function App() {
     } catch {}
   };
 
-  const handleRunRealExport = async ({ fps = 60 }) => {
+  const handleRunRealExport = async ({ fps = 60, format = "webm", encoder = "libx264" }) => {
+    if (!canvasRef.current) return;
     setIsExporting(true);
     try {
       const stream = canvasRef.current.captureStream(fps);
       const chunks = [];
-      const rec = new MediaRecorder(stream, { mimeType: MediaRecorder.isTypeSupported("video/webm;codecs=vp9") ? "video/webm;codecs=vp9" : "video/webm", videoBitsPerSecond: 12_000_000 });
+      const rec = new MediaRecorder(stream, { mimeType: MediaRecorder.isTypeSupported("video/webm;codecs=vp9") ? "video/webm;codecs=vp9" : "video/webm", videoBitsPerSecond: 14_000_000 });
       rec.ondataavailable = (e) => e.data?.size && chunks.push(e.data);
       const done = new Promise((r) => { rec.onstop = () => r(new Blob(chunks, { type: "video/webm" })); });
       playheadRef.current = 0; setPlayheadSec(0); isPlayingRef.current = true; setIsPlaying(true);
@@ -590,6 +782,18 @@ export default function App() {
       });
       rec.stop();
       const blob = await done;
+      if (format === "mp4" && window.ictcDesktop?.transcodeMp4) {
+        notify("⏳ Đang nén sang MP4 H.264 bằng FFmpeg...");
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        const res = await window.ictcDesktop.transcodeMp4({ bytes, fileName: `${projectName.replace(/\s+/g, "_")}_${fps}fps`, fps, encoder });
+        if (res?.ok) {
+          notify(`✅ Xuất MP4 (${res.usedEncoder}) thành công!`);
+          setShowExport(false);
+          return;
+        }
+        if (res?.canceled) return;
+        notify(`⚠️ FFmpeg báo lỗi (${res?.error || ""}), tự chuyển tải bản WebM.`);
+      }
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
       a.download = `${projectName.replace(/\s+/g, "_")}_${fps}fps.webm`;
@@ -748,10 +952,13 @@ export default function App() {
             onTabChange={setLeftTab}
             mediaBin={mediaBin}
             onImportMedia={handleImportMedia}
+            onImportSlides={handleImportSlides}
             onRecordScreen={handleRecordScreen}
             isRecordingScreen={isRecordingScreen}
             onAddMediaToTrack={addMediaToTrack}
             onAddSynthAudio={handleAddSynthAudio}
+            onGenerateAiVoice={handleGenerateAiVoice}
+            isGeneratingVoice={isGeneratingVoice}
             onAddText={(preset) => {
               const c = { id: `t-${Date.now()}`, track: "T1", kind: "text", name: preset.name, text: "TIÊU ĐỀ ICTC FILM", start: Number(playheadRef.current.toFixed(2)), duration: 4, fontSize: 44, fontFamily: preset.font, color: preset.color, outline: preset.outline, bgBox: preset.bgBox, bgColor: preset.bgColor, animIn: "pop" };
               commitClips((p) => [...p, c]); setSelectedClipId(c.id);
@@ -784,6 +991,8 @@ export default function App() {
               setCaptions(sample);
               notify("✨ Đã tự động tạo 3 câu phụ đề mẫu khớp nhịp!");
             }}
+            onRunWhisperCaptions={handleRunWhisperCaptions}
+            isRunningWhisper={isRunningWhisper}
             onApplyFilter={(fId) => {
               if (!selectedClip) return notify("Chọn 1 clip Video/Ảnh để áp Bộ lọc!");
               commitClips((p) => p.map((c) => (c.id === selectedClip.id ? { ...c, filterId: fId } : c)));
@@ -809,6 +1018,7 @@ export default function App() {
           <div className="flex items-center justify-between text-[11px] px-1 relative">
             <span className="font-bold text-slate-300">ICTC Player · Timeline 01</span>
             <div className="flex items-center gap-1.5 flex-wrap">
+              <button type="button" onClick={handleAutoReframe} className="px-2 py-0.5 rounded border border-violet-400/50 text-violet-300 hover:bg-violet-500/15 font-bold" title="Chuyển nhanh 16:9 ↔ 9:16 và tự căn chữ">Reframe</button>
               <button type="button" onClick={() => setTeleprompterOpen((v) => !v)} className={`px-2 py-0.5 rounded border flex items-center gap-1 ${teleprompterOpen ? "border-amber-400 text-amber-300 bg-amber-500/10" : "border-slate-700 text-slate-400"}`} title="Máy nhắc chữ khi thu âm giọng đọc"><ScrollText className="w-3 h-3" /> Nhắc chữ</button>
               <button type="button" onClick={() => setShowBrandPopover((v) => !v)} className={`px-2 py-0.5 rounded border flex items-center gap-1 ${brandBug.enabled ? "border-[#00CAE0] text-[#00CAE0] bg-[#00CAE0]/10" : "border-slate-700 text-slate-400"}`} title="Đóng dấu tên cơ quan / kênh tự chọn"><Shield className="w-3 h-3" /> Nhãn Kênh</button>
               <button type="button" onClick={() => setCropMode((v) => !v)} className={`px-2 py-0.5 rounded border flex items-center gap-1 ${cropMode ? "border-[#00CAE0] text-[#00CAE0]" : "border-slate-700 text-slate-400"}`}><Crop className="w-3 h-3" /> Cắt khung</button>
@@ -839,7 +1049,13 @@ export default function App() {
           </div>
 
           <div ref={stageRef} className="flex-1 min-h-0 rounded-xl bg-[#04060B] border border-[#1F2937] flex items-center justify-center p-2 relative overflow-hidden">
-            <canvas ref={canvasRef} className="max-w-full max-h-full rounded-lg shadow-2xl border border-[#1F2937]" />
+            <canvas
+              ref={canvasRef}
+              onPointerDown={handleCanvasPointerDown}
+              onWheel={handleCanvasWheel}
+              title="Kéo để di chuyển trực tiếp • Giữ Ctrl + Cuộn chuột để phóng to/thu nhỏ"
+              className="max-w-full max-h-full rounded-lg shadow-2xl border border-[#1F2937] cursor-move"
+            />
             {teleprompterOpen && (
               <div className="absolute top-3 left-1/2 -translate-x-1/2 w-[78%] max-w-xl rounded-xl bg-black/80 backdrop-blur-md border border-amber-400/40 p-2.5 shadow-2xl z-20 text-xs space-y-1.5">
                 <div className="flex items-center justify-between text-[10px]">
@@ -905,9 +1121,13 @@ export default function App() {
             clips={clips}
             selectedClip={selectedClip}
             totalDuration={totalDuration}
+            playheadSec={playheadSec}
             onUpdateClip={(id, patch) => setClips((p) => p.map((c) => (c.id === id ? { ...c, ...patch } : c)))}
-            onOpenSettings={() => setShowSettings(true)}
+            onOpenSettings={() => { setSettingsTab("general"); setShowSettings(true); }}
             onClearProject={() => { commitClips([]); setCaptions([]); setSelectedClipId(null); notify("Đã xóa dữ liệu mẫu!"); }}
+            brandKit={brandKit}
+            onUpdateBrandKit={setBrandKit}
+            onApplyBrandKit={handleApplyBrandKit}
           />
         </aside>
       </div>
@@ -968,6 +1188,11 @@ export default function App() {
         }}
         onRecordVoiceover={handleRecordMic}
         isRecordingMic={isRecordingMic}
+        onAutoSilenceCut={handleAutoSilenceCut}
+        isCuttingSilence={isCuttingSilence}
+        audioDucking={audioDucking}
+        onToggleDucking={() => setAudioDucking((v) => !v)}
+        waveformMap={waveformMap}
         heightPx={layout.timelineH}
       />
 

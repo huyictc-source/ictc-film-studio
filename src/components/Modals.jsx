@@ -27,9 +27,9 @@ export function ExportModal({
 }) {
   const [resolution, setResolution] = useState("1080p");
   const [fps, setFps] = useState(60);
-  const [format, setFormat] = useState("webm");
+  const [format, setFormat] = useState(() => (window.ictcDesktop?.transcodeMp4 ? "mp4" : "webm"));
   const [codec, setCodec] = useState("H.264 (AVC)");
-  const [encoder, setEncoder] = useState("h264_amf");
+  const [encoder, setEncoder] = useState("libx264");
   const [crf, setCrf] = useState(18);
   const [coverTitle, setCoverTitle] = useState(project.name);
 
@@ -92,21 +92,19 @@ export function ExportModal({
                 </select>
               </label>
               <label className="space-y-1">
-                <span className="text-slate-400">Format &amp; Codec</span>
-                <select value={codec} onChange={(e) => setCodec(e.target.value)} className="w-full rounded-lg bg-[#0B0F17] border border-slate-700 px-2 py-1.5 text-white">
-                  <option>H.264 (AVC)</option>
-                  <option>HEVC (H.265)</option>
-                  <option>AV1 (Next-Gen)</option>
-                  <option>Apple ProRes 4444</option>
+                <span className="text-slate-400">Định dạng xuất (v2.0)</span>
+                <select value={format} onChange={(e) => setFormat(e.target.value)} className="w-full rounded-lg bg-[#0B0F17] border border-slate-700 px-2 py-1.5 text-white font-bold">
+                  <option value="mp4">MP4 (H.264 • FFmpeg GPU/CPU)</option>
+                  <option value="webm">WebM (60FPS Trực tiếp)</option>
                 </select>
               </label>
               <label className="space-y-1">
-                <span className="text-slate-400">GPU Encoder (FFmpeg Script)</span>
+                <span className="text-slate-400">GPU Encoder (FFmpeg)</span>
                 <select value={encoder} onChange={(e) => setEncoder(e.target.value)} className="w-full rounded-lg bg-[#0B0F17] border border-slate-700 px-2 py-1.5 text-white">
-                  <option value="h264_amf">h264_amf (AMD)</option>
-                  <option value="hevc_nvenc">hevc_nvenc (NVIDIA)</option>
+                  <option value="libx264">libx264 (Tương thích 100%)</option>
+                  <option value="h264_nvenc">h264_nvenc (NVIDIA GPU)</option>
+                  <option value="h264_amf">h264_amf (AMD GPU)</option>
                   <option value="h264_qsv">h264_qsv (Intel QSV)</option>
-                  <option value="libx264">libx264 (CPU)</option>
                 </select>
               </label>
             </div>
@@ -128,9 +126,9 @@ export function ExportModal({
 
             <div className="flex justify-end gap-2 pt-2">
               <button type="button" disabled={isExporting} onClick={onClose} className="px-4 py-2 rounded-lg bg-[#161E2E] font-bold">Đóng</button>
-              <button type="button" disabled={isExporting} onClick={() => onRunRealExport({ fps, format })} className="px-5 py-2 rounded-lg cyan-btn flex items-center gap-1.5 disabled:opacity-50">
+              <button type="button" disabled={isExporting} onClick={() => onRunRealExport({ fps, format, encoder })} className="px-5 py-2 rounded-lg cyan-btn flex items-center gap-1.5 disabled:opacity-50">
                 {isExporting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
-                {isExporting ? "Đang xuất Video 60FPS..." : "Export Video Ngay"}
+                {isExporting ? "Đang xuất Video..." : format === "mp4" ? "Export MP4 (FFmpeg)" : "Export WebM Ngay"}
               </button>
             </div>
           </div>

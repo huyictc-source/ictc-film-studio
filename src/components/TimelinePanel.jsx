@@ -64,6 +64,11 @@ export default function TimelinePanel({
   onAddTrack,
   onRecordVoiceover,
   isRecordingMic,
+  onAutoSilenceCut,
+  isCuttingSilence,
+  audioDucking,
+  onToggleDucking,
+  waveformMap = {},
   heightPx = 240,
 }) {
   const scrollRef = useRef(null);
@@ -153,9 +158,26 @@ export default function TimelinePanel({
           <button type="button" onClick={onShuffleClips} title="Shuffle Clips" className="px-2 py-1 rounded bg-[#161E2E] border border-[#2A3447] text-violet-300 flex items-center gap-1">
             <Shuffle className="w-3 h-3" /> Shuffle
           </button>
+          <button
+            type="button"
+            disabled={!selectedClipId || isCuttingSilence}
+            onClick={onAutoSilenceCut}
+            title="Tự cắt bỏ khoảng lặng / ngập ngừng trong clip đã chọn"
+            className="px-2 py-1 rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 font-bold disabled:opacity-35"
+          >
+            {isCuttingSilence ? "Đang cắt..." : "✂️ Cắt im lặng"}
+          </button>
         </div>
 
         <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={onToggleDucking}
+            title="Auto Audio Ducking: Tự hạ nhỏ nhạc nền A2 khi có giọng nói A1"
+            className={`px-2 py-1 rounded border font-bold ${audioDucking ? "border-sky-400 bg-sky-500/20 text-sky-300" : "border-slate-700 text-slate-400"}`}
+          >
+            Ducking
+          </button>
           <button type="button" onClick={onRecordVoiceover} className={`px-2 py-1 rounded border flex items-center gap-1 font-bold ${isRecordingMic ? "border-rose-500 bg-rose-500/20 text-rose-300 animate-pulse" : "border-[#2A3447] bg-[#161E2E] text-rose-300"}`}>
             <Mic className="w-3 h-3" /> {isRecordingMic ? "REC..." : "Mic"}
           </button>
@@ -242,9 +264,28 @@ export default function TimelinePanel({
                           toolMode === "razor" ? "cursor-crosshair" : "cursor-grab"
                         } ${isSel ? "ring-2 ring-amber-400 border-amber-300 z-10" : ""} ${c.disabled ? "opacity-35" : ""}`}
                       >
-                        <div onPointerDown={(e) => startDrag(e, c, "left")} className="absolute left-0 top-0 bottom-0 w-1.5 cursor-ew-resize hover:bg-amber-300" />
-                        <span className="text-[10px] font-bold text-white truncate pointer-events-none">{c.name || c.text}</span>
-                        <div onPointerDown={(e) => startDrag(e, c, "right")} className="absolute right-0 top-0 bottom-0 w-1.5 cursor-ew-resize hover:bg-amber-300" />
+                        <div onPointerDown={(e) => startDrag(e, c, "left")} className="absolute left-0 top-0 bottom-0 w-1.5 cursor-ew-resize hover:bg-amber-300 z-10" />
+                        {/* Real Audio Waveform Overlay */}
+                        {c.mediaId && waveformMap[c.mediaId]?.length > 0 && (
+                          <div className="absolute inset-0 flex items-end gap-[1px] px-1 opacity-40 pointer-events-none">
+                            {waveformMap[c.mediaId].map((pk, idx) => (
+                              <div key={idx} className="flex-1 bg-cyan-300 rounded-t-sm" style={{ height: `${Math.round(pk * 82)}%` }} />
+                            ))}
+                          </div>
+                        )}
+                        {/* Keyframe Diamonds */}
+                        {(c.keyframes || []).map((kf, idx) => (
+                          <span
+                            key={idx}
+                            style={{ left: `${Math.min(96, Math.max(2, (kf.t / Math.max(0.1, c.duration)) * 100))}%` }}
+                            className="absolute top-0.5 text-[9px] text-amber-300 pointer-events-none leading-none"
+                            title={`Keyframe ${kf.t}s`}
+                          >
+                            ◆
+                          </span>
+                        ))}
+                        <span className="relative z-10 text-[10px] font-bold text-white truncate pointer-events-none drop-shadow">{c.name || c.text}</span>
+                        <div onPointerDown={(e) => startDrag(e, c, "right")} className="absolute right-0 top-0 bottom-0 w-1.5 cursor-ew-resize hover:bg-amber-300 z-10" />
                       </div>
                     );
                   })}

@@ -1,21 +1,24 @@
-# ICTC Film Studio v1.1.0 (Hệ sinh thái ICTC Film)
+# ICTC Film Studio v2.0.0 (Hệ sinh thái ICTC Film)
 
-Phần mềm dựng phim chuyên nghiệp Local-First thuộc hệ sinh thái **ICTC Film**, mở khóa toàn bộ **4K • 60FPS • Không Watermark**, tích hợp **Auto-Update qua GitHub Releases**, **12 Mẫu biểu chuyên ngành**, **17 Motion Graphics**, **Máy nhắc chữ Teleprompter** và **Nhãn kênh tự chọn**.
+Phần mềm dựng phim chuyên nghiệp Local-First thuộc hệ sinh thái **ICTC Film**, mở khóa **4K • 60FPS • Không Watermark**, hỗ trợ xuất **MP4 (FFmpeg GPU/CPU)**, **Auto-Update qua GitHub Releases**, **Kéo-thả trực tiếp trên Preview**, **Keyframe Animation**, **Chroma Key**, **Sóng âm thật & Auto Silence Cut**, **Giọng đọc AI Edge-TTS**, **Phụ đề tự động Faster-Whisper**, **Brand Kit** và **Slide-to-Video**.
 
-## Nâng cấp nổi bật ở v1.1.0
-1. **Nhận diện hệ sinh thái ICTC Film & Biểu tượng mới:**
-   - Đổi tên đồng bộ sang **ICTC Film Studio**, chuẩn file dự án `.ictcfilm.json` (tương thích ngược file cũ).
-   - Bộ biểu tượng đa độ phân giải mới (`build/icon.ico`, `public/ictc-film-icon.png`) phong cách Obsidian Navy + Cyan & Gold.
-2. **Cơ chế Tự động Cập nhật (Auto-Update Engine):**
-   - Tự động kiểm tra bản mới trên **GitHub Releases** (`huyictc-source/ICTC-ProClip-Studio`, có thể tùy chỉnh trong Cài đặt).
-   - Tải trực tiếp file cài đặt `.exe` với thanh tiến trình `%` và nút **"Cài đặt & Khởi động lại ngay"** trong app Desktop.
-3. **12 Mẫu biểu chuyên ngành & 17 Motion Graphics:**
-   - Bổ sung 6 mẫu mới: *Bản Tin Cơ Quan ICTC*, *Báo Cáo Tổng Kết & KPI*, *Bài Giảng E-Learning*, *Giới Thiệu Doanh Nghiệp (Corporate)*, *Khai Mạc Sự Kiện & Hội Nghị*, *Quay Màn Hình & Mẹo Nhanh 9:16*.
-   - Bổ sung 4 Motion Graphics mới: *Nhãn Cơ Quan (`org-badge`)*, *Thẻ Trích Dẫn (`quote-card`)*, *Bảng Agenda (`agenda-list`)*, *Màn Hình Kết (`end-screen`)*.
-4. **Công cụ sản xuất thực chiến mới:**
-   - **Máy nhắc chữ (Teleprompter)** ngay trên khung Player để vừa đọc kịch bản vừa thu âm Micro vào Timeline.
-   - **Nhãn Kênh / Cơ quan (Brand Bug)** bật/tắt tùy chọn ở 4 góc màn hình.
-   - **5 Mẫu Kịch Bản Nhanh (1-Click)** trong ICTC Film AI Assistant, tự chèn vào Phụ đề và Máy nhắc chữ.
+## Nâng cấp đột phá ở v2.0.0
+1. **Dựng phim trực quan chuẩn Studio:**
+   - **Direct Canvas Control:** Kéo-thả trực tiếp chữ, PIP, Motion Graphics ngay trên khung Preview kèm đường gióng căn giữa tự động (Smart Snap Guides), giữ `Ctrl + Cuộn chuột` để phóng to/thu nhỏ.
+   - **Keyframe Animation Engine:** Đặt điểm khóa (`◆`) cho Vị trí, Tỷ lệ, Xoay, Độ mờ nội suy mượt 60fps.
+   - **Tách Phông Xanh (Chroma Key):** Tách nền xanh thời gian thực ngay trong Inspector.
+2. **Âm thanh & Cắt ghép Thông minh:**
+   - **Sóng âm thật (Real Audio Waveform):** Hiển thị biên độ sóng âm thật trực tiếp trên từng clip ở Timeline.
+   - **✂️ Auto Silence Cut:** Phân tích biên độ âm thanh RMS để tự động cắt bỏ khoảng im lặng/ngập ngừng.
+   - **Auto Audio Ducking:** Tự hạ nhỏ nhạc nền (`A2+`) xuống 28% khi có giọng thuyết minh trên `A1`.
+3. **Xuất MP4 & Bộ công cụ AI Tiếng Việt (Electron Desktop):**
+   - **Xuất thẳng `.MP4` H.264/HEVC** qua FFmpeg GPU (`NVENC/AMF/QSV`) với tự động fallback `libx264`.
+   - **🎙️ Giọng đọc AI Tiếng Việt (Edge-TTS):** Tạo giọng Hoài My / Nam Minh tự chèn vào `A1` + tự sinh phụ đề khớp thời lượng.
+   - **✨ Phụ đề tự động tiếng Việt (Faster-Whisper):** Nhận diện giọng nói từ clip thành phụ đề chuẩn.
+4. **Hệ sinh thái ICTC (Cơ quan, Doanh nghiệp, Đào tạo):**
+   - **Bộ Nhận Diện Đơn Vị (Brand Kit):** Lưu tên đơn vị & màu chủ đạo, áp dụng 1 chạm cho toàn dự án.
+   - **🎞️ Slide-to-Video:** Chọn nhiều ảnh slide thuyết trình → tự dàn cảnh lên `V1` kèm chuyển cảnh `fade` và Marker.
+   - **📐 Auto Reframe `16:9 ↔ 9:16`:** Tự động đổi tỉ lệ và căn chỉnh lại bố cục chữ/đồ họa chỉ với 1 click.
 
 ## Lệnh chạy & Đóng gói
 ```powershell

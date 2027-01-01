@@ -49,10 +49,13 @@ export default function ResourcePanel({
   onTabChange,
   mediaBin,
   onImportMedia,
+  onImportSlides,
   onRecordScreen,
   isRecordingScreen,
   onAddMediaToTrack,
   onAddSynthAudio,
+  onGenerateAiVoice,
+  isGeneratingVoice,
   onAddText,
   onAddMotionGraphic,
   onAddSticker,
@@ -65,6 +68,8 @@ export default function ResourcePanel({
   captionStyle,
   onCaptionStyleChange,
   onAutoGenerateCaptions,
+  onRunWhisperCaptions,
+  isRunningWhisper,
   onApplyFilter,
   onAddAdjustLayer,
   onOpenMatrix,
@@ -75,6 +80,8 @@ export default function ResourcePanel({
   const [findStr, setFindStr] = useState("");
   const [replaceStr, setReplaceStr] = useState("");
   const [bilingualOn, setBilingualOn] = useState(false);
+  const [ttsText, setTtsText] = useState("Xin chào! Đây là giọng đọc AI tiếng Việt tích hợp trong ICTC Film Studio phiên bản 2.0.");
+  const [ttsVoice, setTtsVoice] = useState("vi-VN-HoaiMyNeural");
 
   const previewSynth = (id) => {
     const { blob } = synthesizeAudioAsset(id);
@@ -136,6 +143,11 @@ export default function ResourcePanel({
               </button>
             </div>
 
+            <label className="w-full py-2 px-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/35 hover:border-emerald-400 text-emerald-300 font-bold text-[10.5px] flex items-center justify-center gap-1.5 cursor-pointer">
+              🎞️ Slide-to-Video (Chọn nhiều ảnh Slide → Dàn cảnh)
+              <input type="file" multiple accept="image/*" onChange={onImportSlides} className="hidden" />
+            </label>
+
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-2" />
               <input
@@ -172,8 +184,34 @@ export default function ResourcePanel({
         )}
 
         {activeTab === "audio" && (
-          <div className="space-y-2">
-            <p className="text-[10px] font-bold uppercase text-[#00CAE0]">WebAudio Synth BGM &amp; SFX (Miễn phí 100%)</p>
+          <div className="space-y-3">
+            {/* v2.0 Vietnamese AI Voiceover (Edge-TTS) */}
+            <div className="p-2.5 rounded-xl bg-[#0B0F17] border border-[#00CAE0]/35 space-y-2">
+              <p className="text-[10px] font-black uppercase text-[#00CAE0]">🎙️ Giọng đọc AI Tiếng Việt (Edge-TTS)</p>
+              <textarea
+                rows={3}
+                value={ttsText}
+                onChange={(e) => setTtsText(e.target.value)}
+                placeholder="Nhập lời bình cần chuyển thành giọng đọc..."
+                className="w-full rounded-lg bg-[#111827] border border-slate-700 p-2 text-[11px] text-white"
+              />
+              <div className="flex gap-1.5">
+                <select value={ttsVoice} onChange={(e) => setTtsVoice(e.target.value)} className="flex-1 rounded-lg bg-[#111827] border border-slate-700 px-2 py-1 text-[10.5px] text-white">
+                  <option value="vi-VN-HoaiMyNeural">Hoài My (Nữ • Miền Nam)</option>
+                  <option value="vi-VN-NamMinhNeural">Nam Minh (Nam • Miền Bắc)</option>
+                </select>
+                <button
+                  type="button"
+                  disabled={isGeneratingVoice}
+                  onClick={() => onGenerateAiVoice?.(ttsText, ttsVoice)}
+                  className="px-2.5 py-1 rounded-lg cyan-btn text-[10.5px] disabled:opacity-50"
+                >
+                  {isGeneratingVoice ? "Đang tạo..." : "+ Tạo & Chèn A1"}
+                </button>
+              </div>
+            </div>
+
+            <p className="text-[10px] font-bold uppercase text-slate-400">WebAudio Synth BGM &amp; SFX (Miễn phí 100%)</p>
             {SYNTH_AUDIO_LIBRARY.map((a) => (
               <div key={a.id} className="p-2 rounded-lg bg-[#161E2E] border border-[#2A3447] flex items-center justify-between gap-2">
                 <div className="min-w-0">
@@ -215,7 +253,7 @@ export default function ResourcePanel({
               </div>
             </div>
             <div className="space-y-1.5">
-              <p className="text-[10px] font-bold uppercase text-[#00CAE0]">13 Motion Graphic Templates</p>
+              <p className="text-[10px] font-bold uppercase text-[#00CAE0]">17 Motion Graphic Templates (ICTC v2.0)</p>
               <div className="grid grid-cols-2 gap-1.5">
                 {MOTION_GRAPHICS_13.map((mg) => (
                   <button
@@ -303,7 +341,7 @@ export default function ResourcePanel({
 
             <div className="flex gap-1.5">
               <button type="button" onClick={() => onAutoGenerateCaptions(bilingualOn)} className="flex-1 py-2 rounded-lg cyan-btn flex items-center justify-center gap-1">
-                <Wand2 className="w-3.5 h-3.5" /> Create Captions
+                <Wand2 className="w-3.5 h-3.5" /> Tạo Mẫu Nhanh
               </button>
               <label className="px-2.5 py-2 rounded-lg bg-[#161E2E] border border-[#2A3447] text-slate-200 cursor-pointer font-bold">
                 .SRT
@@ -318,6 +356,15 @@ export default function ResourcePanel({
                 />
               </label>
             </div>
+
+            <button
+              type="button"
+              disabled={isRunningWhisper}
+              onClick={onRunWhisperCaptions}
+              className="w-full py-2 rounded-lg bg-violet-500/20 border border-violet-400/45 text-violet-200 hover:border-violet-300 font-bold text-[11px] disabled:opacity-50"
+            >
+              {isRunningWhisper ? "⏳ Faster-Whisper đang nhận diện giọng nói..." : "✨ Tạo Phụ Đề Thật từ Tiếng Clip (Faster-Whisper AI)"}
+            </button>
 
             <div className="grid grid-cols-4 gap-1 text-[10px]">
               {[

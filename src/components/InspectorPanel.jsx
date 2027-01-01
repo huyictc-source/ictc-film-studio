@@ -7,9 +7,13 @@ export default function InspectorPanel({
   clips,
   selectedClip,
   totalDuration,
+  playheadSec = 0,
   onUpdateClip,
   onOpenSettings,
   onClearProject,
+  brandKit,
+  onUpdateBrandKit,
+  onApplyBrandKit,
 }) {
   const [tab, setTab] = useState("video"); // "video" | "audio" | "speed" | "anim" | "adjust"
 
@@ -56,6 +60,31 @@ export default function InspectorPanel({
             <div className="p-1.5 rounded bg-[#0B0F17]">Proxy 60FPS: <b className="text-emerald-400">Ready</b></div>
           </div>
         </div>
+
+        {/* ICTC Brand Kit (1-Click Agency Identity) */}
+        {brandKit && (
+          <div className="rounded-xl bg-[#161E2E] border border-[#00CAE0]/35 p-3 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="font-black text-[#00CAE0] text-[11px]">Bộ Nhận Diện (Brand Kit)</span>
+              <span className="text-[9.5px] px-1.5 py-0.5 rounded bg-[#00CAE0]/15 text-[#00CAE0] font-bold">v2.0</span>
+            </div>
+            <input
+              value={brandKit.orgName || ""}
+              onChange={(e) => onUpdateBrandKit?.({ ...brandKit, orgName: e.target.value })}
+              placeholder="Tên đơn vị / Kênh..."
+              className="w-full rounded bg-[#0B0F17] border border-slate-700 px-2 py-1 text-white text-[11px]"
+            />
+            <div className="flex items-center gap-2">
+              <label className="flex items-center gap-1 text-[10px] text-slate-400">
+                Màu chủ đạo:
+                <input type="color" value={brandKit.accentColor || "#00CAE0"} onChange={(e) => onUpdateBrandKit?.({ ...brandKit, accentColor: e.target.value })} className="w-6 h-6 bg-transparent cursor-pointer" />
+              </label>
+              <button type="button" onClick={onApplyBrandKit} className="flex-1 py-1 rounded-lg cyan-btn text-[10.5px]">
+                Áp dụng 1 chạm
+              </button>
+            </div>
+          </div>
+        )}
 
         <button type="button" onClick={onOpenSettings} className="w-full py-2 rounded-lg bg-[#161E2E] border border-[#2A3447] hover:border-[#00CAE0] font-bold text-slate-200">
           Sửa đổi (Cài đặt &amp; Proxy)
@@ -218,8 +247,91 @@ export default function InspectorPanel({
             </div>
             <label className="flex items-center gap-1.5 text-cyan-300 cursor-pointer">
               <input type="checkbox" checked={Boolean(selectedClip.canvasBlur)} onChange={(e) => onUpdateClip(selectedClip.id, { canvasBlur: e.target.checked })} className="accent-[#00CAE0]" />
-              Canvas 9:16 Blur Background
+              Nền mờ (Canvas Blur)
             </label>
+
+            {/* Chroma Key (Tách phông xanh thời gian thực) */}
+            <div className="p-2.5 rounded-xl bg-[#0B0F17] border border-emerald-500/30 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="font-bold text-emerald-400 text-[11px]">Tách Phông Xanh (Chroma Key)</span>
+                <input
+                  type="checkbox"
+                  checked={Boolean(selectedClip.chromaKey?.enabled)}
+                  onChange={(e) =>
+                    onUpdateClip(selectedClip.id, {
+                      chromaKey: { ...(selectedClip.chromaKey || { color: "#00b140", tolerance: 75 }), enabled: e.target.checked },
+                    })
+                  }
+                  className="accent-emerald-400"
+                />
+              </div>
+              {selectedClip.chromaKey?.enabled && (
+                <div className="grid grid-cols-2 gap-2 items-center">
+                  <label className="flex items-center gap-1 text-[10px] text-slate-400">
+                    Màu nền:
+                    <input
+                      type="color"
+                      value={selectedClip.chromaKey.color || "#00b140"}
+                      onChange={(e) => onUpdateClip(selectedClip.id, { chromaKey: { ...selectedClip.chromaKey, color: e.target.value } })}
+                      className="w-6 h-6 bg-transparent cursor-pointer"
+                    />
+                  </label>
+                  <label className="space-y-0.5 text-[10px] text-slate-400">
+                    <span>Độ nhạy: {selectedClip.chromaKey.tolerance ?? 75}</span>
+                    <input
+                      type="range"
+                      min="20"
+                      max="160"
+                      value={selectedClip.chromaKey.tolerance ?? 75}
+                      onChange={(e) => onUpdateClip(selectedClip.id, { chromaKey: { ...selectedClip.chromaKey, tolerance: parseInt(e.target.value, 10) } })}
+                      className="w-full accent-emerald-400"
+                    />
+                  </label>
+                </div>
+              )}
+            </div>
+
+            {/* Keyframe Animation Controls */}
+            <div className="p-2.5 rounded-xl bg-[#0B0F17] border border-amber-500/30 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="font-bold text-amber-300 text-[11px]">◆ Keyframe ({selectedClip.keyframes?.length || 0})</span>
+                <div className="flex gap-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const localT = Number(Math.max(0, Math.min(selectedClip.duration, playheadSec - selectedClip.start)).toFixed(2));
+                      const kf = {
+                        t: localT,
+                        x: selectedClip.x ?? (selectedClip.track === "V1" ? 0.5 : 0.76),
+                        y: selectedClip.y ?? (selectedClip.track === "V1" ? 0.5 : 0.72),
+                        scale: selectedClip.scale ?? 1,
+                        opacity: selectedClip.opacity ?? 1,
+                        rotation: selectedClip.rotation ?? 0,
+                      };
+                      const existing = (selectedClip.keyframes || []).filter((k) => Math.abs(k.t - localT) > 0.08);
+                      onUpdateClip(selectedClip.id, { keyframes: [...existing, kf].sort((a, b) => a.t - b.t) });
+                    }}
+                    className="px-2 py-0.5 rounded bg-amber-400 text-slate-950 font-black text-[10px]"
+                  >
+                    + Khóa ({Math.max(0, playheadSec - selectedClip.start).toFixed(1)}s)
+                  </button>
+                  {(selectedClip.keyframes?.length || 0) > 0 && (
+                    <button type="button" onClick={() => onUpdateClip(selectedClip.id, { keyframes: [] })} className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[10px] font-bold">
+                      Xóa
+                    </button>
+                  )}
+                </div>
+              </div>
+              {(selectedClip.keyframes?.length || 0) > 0 && (
+                <div className="flex flex-wrap gap-1">
+                  {selectedClip.keyframes.map((k, idx) => (
+                    <span key={idx} className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-400/40 text-amber-200 text-[9.5px] font-mono">
+                      ◆ {k.t}s · {Math.round(k.scale * 100)}%
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
             <label className="block space-y-1">
               <span className="text-slate-400">Retouch Skin Smooth: {selectedClip.skinSmooth || 0}%</span>
               <input type="range" min="0" max="100" value={selectedClip.skinSmooth || 0} onChange={(e) => onUpdateClip(selectedClip.id, { skinSmooth: parseInt(e.target.value, 10) })} className="w-full accent-[#00CAE0]" />
